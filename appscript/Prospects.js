@@ -264,8 +264,12 @@ function sourceJSearch_(what, where, resultsWanted) {
   var rapidKey = getConfig_('RAPIDAPI_KEY');
   if (!rapidKey) return []; // not configured - skip silently
 
-  var query = what + (where ? ' in ' + where : '');
-  var url = 'https://jsearch.p.rapidapi.com/search?query=' + encodeURIComponent(query) + '&num_pages=1';
+  // JSearch searches US postings unless told the country, so a UK or Nigerian location found
+  // next to nothing (and with it, almost no LinkedIn jobs). "Remote" is a filter, not a place.
+  var remote = /^(remote|anywhere|worldwide)$/i.test(String(where || '').trim());
+  var query = what + (where && !remote ? ' in ' + where : '');
+  var url = 'https://jsearch.p.rapidapi.com/search?query=' + encodeURIComponent(query) + '&num_pages=1' +
+    '&country=' + encodeURIComponent(jsearchCountry_(where)) + (remote ? '&remote_jobs_only=true' : '');
 
   var res = UrlFetchApp.fetch(url, {
     headers: { 'X-RapidAPI-Key': rapidKey, 'X-RapidAPI-Host': 'jsearch.p.rapidapi.com' },
@@ -290,6 +294,39 @@ function sourceJSearch_(what, where, resultsWanted) {
       title: job.job_title || '', url: job.job_apply_link || job.job_google_link || ''
     };
   });
+}
+
+/** Place names (whole words, lowercase) -> the two-letter country code JSearch takes. */
+var JSEARCH_PLACES_ = {
+  gb: ['uk', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland', 'great britain', 'britain',
+       'london', 'manchester', 'birmingham', 'leeds', 'liverpool', 'bristol', 'sheffield', 'newcastle', 'nottingham',
+       'leicester', 'coventry', 'cardiff', 'edinburgh', 'glasgow', 'belfast', 'aberdeen', 'cambridge', 'oxford',
+       'reading', 'brighton', 'southampton', 'portsmouth', 'milton keynes', 'york', 'bradford', 'derby', 'luton'],
+  ng: ['nigeria', 'lagos', 'abuja', 'ibadan', 'port harcourt', 'kano', 'enugu', 'benin city', 'abeokuta', 'ikeja', 'lekki', 'kaduna'],
+  ca: ['canada', 'toronto', 'vancouver', 'montreal', 'calgary', 'ottawa', 'edmonton', 'winnipeg', 'mississauga', 'halifax'],
+  ie: ['ireland', 'dublin', 'cork', 'galway', 'limerick'],
+  us: ['usa', 'united states', 'new york', 'san francisco', 'los angeles', 'chicago', 'seattle', 'boston', 'austin', 'texas', 'california'],
+  au: ['australia', 'sydney', 'melbourne', 'brisbane', 'perth'],
+  de: ['germany', 'berlin', 'munich', 'hamburg', 'frankfurt'],
+  nl: ['netherlands', 'amsterdam', 'rotterdam', 'utrecht'],
+  ae: ['uae', 'united arab emirates', 'dubai', 'abu dhabi'],
+  za: ['south africa', 'johannesburg', 'cape town', 'pretoria', 'durban'],
+  gh: ['ghana', 'accra', 'kumasi'],
+  ke: ['kenya', 'nairobi', 'mombasa'],
+  in: ['india', 'bangalore', 'bengaluru', 'mumbai', 'delhi', 'hyderabad', 'pune', 'chennai']
+};
+
+/**
+ * The country to search JSearch in for a location. Unknown or blank places use
+ * JSEARCH_COUNTRY from Config, else the first ADZUNA_COUNTRY, else gb.
+ */
+function jsearchCountry_(where) {
+  var w = ' ' + String(where || '').toLowerCase().replace(/[^a-z]+/g, ' ') + ' ';
+  for (var cc in JSEARCH_PLACES_) {
+    if (JSEARCH_PLACES_[cc].some(function (p) { return w.indexOf(' ' + p + ' ') > -1; })) return cc;
+  }
+  var fallback = (getConfig_('JSEARCH_COUNTRY') || getConfig_('ADZUNA_COUNTRY') || 'gb').split(',')[0].trim().toLowerCase();
+  return fallback === 'uk' ? 'gb' : (fallback || 'gb');
 }
 
 /** Child element text of an XmlService element ('' when missing). */
