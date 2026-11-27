@@ -46,6 +46,23 @@ var SEARCH_RUNNING_SECONDS_ = 360; // Apps Script stops any run at 6 minutes, so
  * takes minutes, and every Chrome needs that lock.
  */
 function findProspectsForCandidate_(candidateId) {
+  return withCandidateSearch_(candidateId, function () {
+    var r = searchProspects_(candidateId);
+    // The candidate's saved NHS search (NHSJobs.gs) runs with the general one
+    var cand = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'NHSSearch']);
+    if (cand && cand.NHSSearch) {
+      try {
+        var n = searchNHSJobs_(candidateId, null);
+        r.found += n.found; r.added += n.added; r.nhsAdded = n.added;
+        r.errors = r.errors.concat(n.errors);
+      } catch (e) { r.errors.push('NHS Jobs saved search: ' + e.message); }
+    }
+    return r;
+  });
+}
+
+/** fn() unless a search for this candidate is already running, in which case { busy: true }. */
+function withCandidateSearch_(candidateId, fn) {
   var cache = CacheService.getScriptCache(), key = 'finding:' + candidateId;
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -55,7 +72,7 @@ function findProspectsForCandidate_(candidateId) {
   } finally {
     lock.releaseLock();
   }
-  try { return searchProspects_(candidateId); } finally { cache.remove(key); }
+  try { return fn(); } finally { cache.remove(key); }
 }
 
 function searchProspects_(candidateId) {
@@ -89,21 +106,7 @@ function searchProspects_(candidateId) {
 
   // --- unchanged from the original file below this line ---
 
-  // A job counts as seen by its link OR by company + title: the same vacancy comes back from
-  // several sources (Adzuna, Reed, JSearch...) and several searched locations under different URLs
-  var seen = {};
-  var markSeen = function (url, company, title) {
-    if (url) seen['url|' + normaliseJobKey_(url)] = true;
-    var k = prospectJobKey_(company, title);
-    if (k) seen['job|' + k] = true;
-  };
-  var isSeen = function (url, company, title) {
-    var k = prospectJobKey_(company, title);
-    return (url && seen['url|' + normaliseJobKey_(url)]) || (k && seen['job|' + k]);
-  };
-  readRows_('Prospects', ['CandidateID', 'JobURL', 'Company', 'JobTitle'])
-    .concat(readRows_('Applications', ['CandidateID', 'JobURL', 'Company', 'JobTitle']))
-    .forEach(function (r) { if (r.CandidateID === candidateId) markSeen(r.JobURL, r.Company, r.JobTitle); });
+  var seenJobs = seenJobsFor_(candidateId), markSeen = seenJobs.mark, isSeen = seenJobs.has;
 
   var added = 0;
   var adzunaDropped = 0;
@@ -124,18 +127,7 @@ function searchProspects_(candidateId) {
     if (!job.url || isSeen(job.url, job.company, job.title)) return;
     markSeen(job.url, job.company, job.title);
 
-    var supportedATS = detectATSFromUrl_(job.url);
-    appendObject_('Prospects', {
-      ProspectID: newId_('PROS'),
-      FoundAt: new Date(),
-      CandidateID: candidateId,
-      Company: job.company || '',
-      JobTitle: job.title || '',
-      JobURL: job.url,
-      Source: job.source,
-      Status: supportedATS ? 'Found' : 'Found - Manual Review',
-      Notes: supportedATS ? '' : 'No supported ATS detected in this link. Open it, find the real employer application page, and paste that URL in if you want the extension to handle it.'
-    });
+    appendProspect_(candidateId, job);
     added++;
   });
 
@@ -341,17 +333,35 @@ function fetchFeed_(url) {
   return res;
 }
 
-/** NHS Jobs' official search feed (10 per page). Many trusts' adverts here are applied for through Trac. */
-function sourceNHSJobs_(what, where, resultsWanted) {
+/**
+ * NHS Jobs' official search feed (10 per page). Many trusts' adverts here are applied for through Trac.
+ * filters (all optional): { distance: miles, band: 'BAND_5' (one, so each job can be labelled with it),
+ * contract: 'Permanent' | 'Fixed-Term' | 'Bank' ..., pattern: 'full-time' | 'part-time' ..., maxPages }.
+ * Each job carries nhs: { ref, band, salary, closing (yyyy-MM-dd), location, contract }.
+ */
+function sourceNHSJobs_(what, where, resultsWanted, filters) {
+  var f = filters || {};
   var out = [];
-  for (var page = 1; page <= 3 && out.length < resultsWanted; page++) {
+  var maxPages = f.maxPages || 3;
+  for (var page = 1; page <= maxPages && out.length < resultsWanted; page++) {
     var res = fetchFeed_('https://www.jobs.nhs.uk/api/v1/search_xml?keyword=' + encodeURIComponent(what) +
-      (where ? '&location=' + encodeURIComponent(where) : '') + '&page=' + page);
+      (where ? '&location=' + encodeURIComponent(where) : '') +
+      (where && f.distance ? '&distance=' + encodeURIComponent(f.distance) : '') +
+      (f.band ? '&payBand=' + encodeURIComponent(f.band) : '') +
+      (f.contract ? '&contractType=' + encodeURIComponent(f.contract) : '') +
+      (f.pattern ? '&workingPattern=' + encodeURIComponent(f.pattern) : '') +
+      '&page=' + page);
     var root = XmlService.parse(res.getContentText()).getRootElement();
     var items = root.getChildren('vacancyDetails');
     items.forEach(function (v) {
+      var locs = v.getChild('locations');
       out.push({ source: 'NHS Jobs', company: xmlText_(v, 'employer'), title: xmlText_(v, 'title'),
-                 url: xmlText_(v, 'url').replace('://beta.jobs.nhs.uk/', '://www.jobs.nhs.uk/') });
+                 url: xmlText_(v, 'url').replace('://beta.jobs.nhs.uk/', '://www.jobs.nhs.uk/'),
+                 nhs: {
+                   ref: xmlText_(v, 'reference'), band: f.band ? nhsBandLabel_(f.band) : '',
+                   salary: xmlText_(v, 'salary'), closing: xmlText_(v, 'closeDate'), contract: xmlText_(v, 'type'),
+                   location: locs ? locs.getChildren('location').map(function (l) { return l.getText().trim(); }).join('; ') : ''
+                 } });
     });
     if (items.length < 10 || page >= parseInt(xmlText_(root, 'totalPages') || '1', 10)) break;
   }
@@ -563,6 +573,59 @@ function sourceRemotive_(what, where, resultsWanted) {
       };
     });
   } catch (e) { return []; }
+}
+
+/**
+ * The jobs a candidate already has (found or applied to). A job counts as seen by its
+ * link OR by company + title: the same vacancy comes back from several sources (Adzuna,
+ * Reed, JSearch, NHS Jobs...) and several searched locations under different URLs.
+ */
+function seenJobsFor_(candidateId) {
+  var seen = {};
+  var mark = function (url, company, title) {
+    if (url) seen['url|' + normaliseJobKey_(url)] = true;
+    var k = prospectJobKey_(company, title);
+    if (k) seen['job|' + k] = true;
+  };
+  var has = function (url, company, title) {
+    var k = prospectJobKey_(company, title);
+    return !!((url && seen['url|' + normaliseJobKey_(url)]) || (k && seen['job|' + k]));
+  };
+  readRows_('Prospects', ['CandidateID', 'JobURL', 'Company', 'JobTitle'])
+    .concat(readRows_('Applications', ['CandidateID', 'JobURL', 'Company', 'JobTitle']))
+    .forEach(function (r) { if (r.CandidateID === candidateId) mark(r.JobURL, r.Company, r.JobTitle); });
+  return { mark: mark, has: has };
+}
+
+var NHS_PROSPECT_COLUMNS_ = ['Sector', 'NHSRef', 'NHSBand', 'Salary', 'ClosingDate', 'JobLocation', 'ContractType'];
+var nhsColumnsReady_ = false; // once per run
+
+/** One found job into Prospects. NHS Jobs vacancies carry their reference, band, salary, closing date and place. */
+function appendProspect_(candidateId, job) {
+  var supportedATS = detectATSFromUrl_(job.url);
+  var row = {
+    ProspectID: newId_('PROS'),
+    FoundAt: new Date(),
+    CandidateID: candidateId,
+    Company: job.company || '',
+    JobTitle: job.title || '',
+    JobURL: job.url,
+    Source: job.source,
+    Status: supportedATS ? 'Found' : 'Found - Manual Review',
+    Notes: supportedATS ? '' : 'No supported ATS detected in this link. Open it, find the real employer application page, and paste that URL in if you want the extension to handle it.'
+  };
+  if (job.nhs) {
+    if (!nhsColumnsReady_) { ensureColumns_('Prospects', NHS_PROSPECT_COLUMNS_); nhsColumnsReady_ = true; }
+    var d = String(job.nhs.closing || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    row.Sector = 'NHS';
+    row.NHSRef = job.nhs.ref || '';
+    row.NHSBand = job.nhs.band || '';
+    row.Salary = job.nhs.salary || '';
+    row.ClosingDate = d ? new Date(+d[1], +d[2] - 1, +d[3]) : '';
+    row.JobLocation = job.nhs.location || '';
+    row.ContractType = job.nhs.contract || '';
+  }
+  appendObject_('Prospects', row);
 }
 
 /**

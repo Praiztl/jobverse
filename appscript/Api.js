@@ -1366,11 +1366,17 @@ function buildDashData_() {
     reviews: awaitingReviews_(docs, reviewRows),
     revisions: documentRevisions_(reviewRows),
     prospects: readRows_('Prospects', ['ProspectID', 'CandidateID', 'Company', 'JobTitle', 'JobURL', 'Status',
-      'Source', 'FoundAt', 'ClaimedAt', 'QueuedBy', 'QueuedAt', 'Notes']).map(function (p) {
-      return { id: p.ProspectID, cand: p.CandidateID, company: p.Company, title: p.JobTitle,
+      'Source', 'FoundAt', 'ClaimedAt', 'QueuedBy', 'QueuedAt', 'Notes'].concat(NHS_PROSPECT_COLUMNS_)).map(function (p) {
+      var out = { id: p.ProspectID, cand: p.CandidateID, company: p.Company, title: p.JobTitle,
                url: p.JobURL, status: p.Status, source: p.Source, found: toEpochMs_(p.FoundAt), queuedBy: String(p.QueuedBy || ''),
                queuedAt: toEpochMs_(p.QueuedAt), notes: String(p.Notes || '').slice(0, 200),
                claimed: p.ClaimedAt ? toEpochMs_(p.ClaimedAt) : 0 };
+      // NHS Jobs vacancies (also ones the general search found before they were marked)
+      if (p.Sector === 'NHS' || /jobs\.nhs\.uk\//i.test(String(p.JobURL || ''))) {
+        out.nhs = { band: p.NHSBand || '', salary: p.Salary || '', closing: sheetDateIso_(p.ClosingDate),
+                    place: p.JobLocation || '', contract: p.ContractType || '', ref: p.NHSRef || '' };
+      }
+      return out;
     }),
     log: recentActivity_(60),
     followUps: followUpRows.map(function (f) {
@@ -1860,7 +1866,8 @@ function dashClearActivityLog(key) {
  * Queue button never did). Returns the queued IDs so the dashboard can update
  * exactly those rows, and how many found ones are left.
  */
-function dashQueueAllFound(key, candidateId, limit) {
+/** sector: 'NHS' = only NHS Jobs vacancies, closing soonest first; 'other' = everything but those; else all, newest first. */
+function dashQueueAllFound(key, candidateId, limit, sector) {
   requireDashAccess_(key, 'work');
   var lock = LockService.getScriptLock(); // a double click must not queue the next batch as well
   lock.waitLock(20000);
@@ -1868,12 +1875,25 @@ function dashQueueAllFound(key, candidateId, limit) {
     // Raw Adzuna links (from before the finder kept only employer links) are refused from some countries:
     // the extension skips each one at once as region-locked, so the bulk buttons pass over them
     var blocked = 0;
-    var found = readRows_('Prospects', ['ProspectID', 'CandidateID', 'Status', 'FoundAt', 'JobURL']).filter(function (p) {
+    var todayMs = new Date().setHours(0, 0, 0, 0);
+    var isNHS = function (p) { return p.Sector === 'NHS' || /jobs\.nhs\.uk\//i.test(String(p.JobURL || '')); };
+    var found = readRows_('Prospects', ['ProspectID', 'CandidateID', 'Status', 'FoundAt', 'JobURL', 'Sector', 'ClosingDate']).filter(function (p) {
       if (p.CandidateID !== candidateId || (p.Status !== 'Found' && p.Status !== 'Found - Manual Review')) return false;
       if (isAdzunaLink_(p.JobURL)) { blocked++; return false; }
+      if (sector === 'NHS' && !isNHS(p)) return false;
+      if (sector === 'other' && isNHS(p)) return false;
+      if (p.ClosingDate && toEpochMs_(p.ClosingDate) < todayMs) return false; // closed: nothing to apply to
       return true;
     });
-    found.sort(function (a, b) { return (toEpochMs_(b.FoundAt) - toEpochMs_(a.FoundAt)) || (b._row - a._row); });
+    if (sector === 'NHS') {
+      // Closing soonest first: those are the ones that are lost by waiting. Undated last.
+      found.sort(function (a, b) {
+        var x = toEpochMs_(a.ClosingDate) || Infinity, y = toEpochMs_(b.ClosingDate) || Infinity;
+        return (x - y) || (toEpochMs_(b.FoundAt) - toEpochMs_(a.FoundAt));
+      });
+    } else {
+      found.sort(function (a, b) { return (toEpochMs_(b.FoundAt) - toEpochMs_(a.FoundAt)) || (b._row - a._row); });
+    }
     var n = parseInt(limit, 10);
     var pick = n > 0 ? found.slice(0, n) : found;
 
@@ -2203,7 +2223,10 @@ function dashDismissReviews(key, taskIds) {
 
 /** Fields the console shows and edits on a candidate (Candidates > Details). Passwords are never among them. */
 var CANDIDATE_EDITABLE_ = ['FullName', 'ApplicationEmail', 'Phone', 'Address', 'Location', 'PreferredRoles', 'PreferredLocations',
-  'LinkedIn', 'MinSalary', 'NoticePeriod', 'RightToWork'];
+  'LinkedIn', 'MinSalary', 'NoticePeriod', 'RightToWork',
+  // The candidate's own NHS answers (NHSJobs.gs NHS_ANSWER_FIELDS_)
+  'NHSUnspentConvictions', 'NHSFitnessToPractice', 'NHSDisabilityGIS', 'NHSEthnicity', 'NHSReligion',
+  'NHSSexualOrientation', 'NHSSocioEconomicBackground'];
 
 function dashCandidateDetails(key, candidateId) {
   requireDashAccess_(key);

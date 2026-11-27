@@ -213,6 +213,7 @@
     <button data-v="home" class="on">Overview</button>
     <button data-v="applications">Applications <span class="count" id="nApps"></span></button>
     <button data-v="prospects">Find jobs</button>
+    <button data-v="nhs">NHS jobs</button>
     <button data-v="candidates">Candidates</button>
     <button data-v="followups">Follow-ups <span class="count warn" id="nFollow"></span></button>
     <div class="navsec more">More</div>
@@ -244,7 +245,7 @@ function can(perm){ return (ME.perms || []).includes(perm); }
 /* What each role sees: buttons for actions it can't take are hidden (inputs greyed out). */
 const ACTIONS_BY_PERM = {
   work: ['approveApp', 'approveGroup', 'dismissDocs', 'dismissOldDocs', 'retrySubmit', 'decide', 'rejectApp', 'dropApp', 'findJobs', 'gen', 'markAccountCreated', 'markSubmitted',
-         'prospectAction', 'queueAll', 'resolveFollowUp', 'retryApp', 'retryRevision', 'snoozeFollowUp', 'updateDoc'],
+         'prospectAction', 'queueAll', 'findNHSJobs', 'queueNHS', 'clearNHSSearch', 'resolveFollowUp', 'retryApp', 'retryRevision', 'snoozeFollowUp', 'updateDoc'],
   admin: ['clearLog', 'delCandidate', 'revealPassword']
 };
 (function applyRole(){
@@ -780,24 +781,34 @@ const CAND_FIELDS = [
   ['LinkedIn', 'LinkedIn profile', 'Many forms require it'],
   ['MinSalary', 'Minimum salary', 'With its currency, e.g. "GBP 45,000" or "NGN 1,500,000". Without one, forms get "Negotiable"'],
   ['NoticePeriod', 'Notice period', 'e.g. 1 month'],
-  ['RightToWork', 'Right to work / sponsorship', 'e.g. "Needs sponsorship for the UK"']
+  ['RightToWork', 'Right to work / sponsorship', 'e.g. "Needs sponsorship for the UK"'],
+  ['#', 'NHS applications - the candidate\'s own answers', 'Filled into NHS Jobs declarations only when the answer matches one of the site\'s options. Leave blank if the candidate hasn\'t told you: that section is then left for a person instead of guessed.'],
+  ['NHSUnspentConvictions', 'Unspent criminal convictions', 'e.g. "No", or "Yes" followed by the details'],
+  ['NHSFitnessToPractice', 'Fitness to practise', 'Any fitness to practise investigation or proceedings, e.g. "No"'],
+  ['NHSDisabilityGIS', 'Guaranteed interview scheme', 'Whether to apply under the scheme, e.g. "No"'],
+  ['NHSEthnicity', 'Ethnic group', 'Worded as NHS Jobs lists it, e.g. "White - Irish"'],
+  ['NHSReligion', 'Religion or belief', 'Worded as NHS Jobs lists it, e.g. "Christianity" or "Prefer not to say"'],
+  ['NHSSexualOrientation', 'Sexual orientation', 'Worded as NHS Jobs lists it, e.g. "Prefer not to say"'],
+  ['NHSSocioEconomicBackground', 'Socio-economic background', 'Worded as NHS Jobs lists it']
 ];
+const CAND_INPUTS = CAND_FIELDS.filter(([k]) => k !== '#');
 
 async function editCandidate(id){
   let c;
   try { c = await rpc('dashCandidateDetails', id); } catch(e){ fail(e); return; }
   const canEdit = can('work');
-  const body = `<div style="max-height:60vh;overflow:auto;padding-right:4px">` + CAND_FIELDS.map(([k, label, hint]) =>
+  const body = `<div style="max-height:60vh;overflow:auto;padding-right:4px">` + CAND_FIELDS.map(([k, label, hint]) => k === '#'
+    ? `<h3 style="margin:18px 0 2px">${esc(label)}</h3><div class="mut small" style="margin-bottom:6px">${esc(hint)}</div>` :
     `<label for="cf_${k}">${label}</label>` +
     (k === 'Address' ? `<textarea id="cf_${k}" style="min-height:60px" ${canEdit ? '' : 'readonly'}>${esc(c[k] || '')}</textarea>`
       : `<input id="cf_${k}" value="${esc(c[k] || '')}" ${canEdit ? '' : 'readonly'}>`) +
     (hint ? `<div class="mut small">${esc(hint)}</div>` : '')).join('') + `</div>`;
   const r = await dialog({ title: (c.FullName || id) + ' - details', body, ok: canEdit ? 'Save' : 'Close',
-    read: () => Object.fromEntries(CAND_FIELDS.map(([k]) => [k, document.getElementById('cf_' + k).value.trim()])) });
+    read: () => Object.fromEntries(CAND_INPUTS.map(([k]) => [k, document.getElementById('cf_' + k).value.trim()])) });
   if(!r || !canEdit) return;
   const changed = Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== String(c[k] || '')));
   if(!Object.keys(changed).length){ toast('Nothing changed'); return; }
-  rpc('dashSaveCandidateDetails', id, changed).then(() => { toast('Saved'); load(); }).catch(fail);
+  rpc('dashSaveCandidateDetails', id, changed).then(() => { delete NHS.setup[id]; toast('Saved'); load(); }).catch(fail);
 }
 
 function dismissDocs(encodedKey){
@@ -988,6 +999,7 @@ PAGES.prospects = () => {
   if(F.pCand) rows = rows.filter(p => p.cand === F.pCand);
   const statuses = uniq(rows.map(p => p.status)).sort();
   if(F.prosStatus) rows = rows.filter(p => p.status === F.prosStatus);
+  if(F.prosSector) rows = rows.filter(p => F.prosSector === 'nhs' ? !!p.nhs : !p.nhs);
   if(F.prosQ) rows = rows.filter(p => matches(F.prosQ, p.company, p.title, p.source));
   if(F.mine) rows = rows.filter(p => isMine(p.queuedBy));
   if(F.prosToday) rows = rows.filter(p => isMine(p.queuedBy) && p.queuedAt >= startOfToday());
@@ -1013,9 +1025,12 @@ PAGES.prospects = () => {
       </div>
       ${adzunaOld ? `<div class="mut small" style="margin-top:8px">${adzunaOld} older Adzuna link${adzunaOld > 1 ? 's are' : ' is'} left out of these buttons: Adzuna hides its jobs from some countries, so the extension skips them unless the computer is on a VPN. New searches only keep Adzuna jobs whose employer page was found.</div>` : ''}
     </div>
+    <div class="mut small" style="margin:-4px 0 12px">Looking for NHS roles? <button class="linkbtn" onclick="go('nhs')">NHS jobs</button> searches NHS Jobs directly for a candidate by role, place, pay band and contract.</div>
     ${F.prosToday ? `<div class="note">Showing the jobs <b>you queued today</b>, for every candidate, with what happened to each. <button class="linkbtn" onclick="setFilter('prosToday','')">Show all jobs</button></div>` : ''}
     <div class="toolbar">
       <div><label>Status</label><select onchange="setFilter('prosStatus',this.value)"><option value="">Any status</option>${statuses.map(v => `<option value="${esc(v)}" ${v === F.prosStatus ? 'selected' : ''}>${esc(prospectLabel(v))}</option>`).join('')}</select></div>
+      <div><label>Kind</label><select onchange="setFilter('prosSector',this.value)">
+        <option value="">All jobs</option><option value="nhs" ${F.prosSector === 'nhs' ? 'selected' : ''}>NHS only</option><option value="other" ${F.prosSector === 'other' ? 'selected' : ''}>Not NHS</option></select></div>
       <div><label>Sort</label><select onchange="setFilter('prosSort',this.value)">
         <option value="newest" ${dir < 0 ? 'selected' : ''}>Newest found first</option><option value="oldest" ${dir > 0 ? 'selected' : ''}>Oldest found first</option></select></div>
       <div class="grow"><label>Search</label><input type="search" placeholder="Company, role or source" value="${esc(F.prosQ || '')}" oninput="setSearch('prosQ',this)"></div>
@@ -1026,7 +1041,7 @@ PAGES.prospects = () => {
       <td class="mut nowrap" title="${esc(p.found ? new Date(p.found).toLocaleString('en-GB') : 'No date recorded')}">${esc(foundDay(p.found))}</td>
       ${one ? '' : `<td class="mut">${esc(candName(p.cand))}</td>`}
       <td><b>${esc(p.company)}</b>${p.url ? ` <a href="${esc(p.url)}" class="small">open</a>` : ''}<br><span class="mut">${esc(p.title)}</span></td>
-      <td class="mut">${esc(p.source || '')}</td><td>${prospectChip(p.status)}${isAdzunaLink(p.url) && FOUND_STATUSES.includes(p.status) ? '<div class="mut small" style="margin-top:3px">Adzuna link - needs a VPN from Nigeria</div>' : ''}${p.notes && !FOUND_STATUSES.includes(p.status) && p.status !== 'Queued' && !prospectRunning(p) ? `<div class="mut small" style="margin-top:3px;max-width:320px">${esc(p.notes)}</div>` : ''}${p.queuedBy && (p.status === 'Queued' || prospectRunning(p)) ? `<div class="mut small" style="margin-top:3px">Queued by ${esc(personName(p.queuedBy))}</div>` : ''}</td>
+      <td class="mut">${p.nhs ? nhsTag(p) : ''}${esc(p.source || '')}</td><td>${prospectChip(p.status)}${isAdzunaLink(p.url) && FOUND_STATUSES.includes(p.status) ? '<div class="mut small" style="margin-top:3px">Adzuna link - needs a VPN from Nigeria</div>' : ''}${p.notes && !FOUND_STATUSES.includes(p.status) && p.status !== 'Queued' && !prospectRunning(p) ? `<div class="mut small" style="margin-top:3px;max-width:320px">${esc(p.notes)}</div>` : ''}${p.queuedBy && (p.status === 'Queued' || prospectRunning(p)) ? `<div class="mut small" style="margin-top:3px">Queued by ${esc(personName(p.queuedBy))}</div>` : ''}</td>
       <td><div class="acts" style="justify-content:flex-end">${p.status === 'Queued' ? `<span class="mut">${p.queuedBy && !isMine(p.queuedBy) ? 'on ' + esc(whoseChrome(p.queuedBy)) : 'in line'}</span>
          <button class="btn ghost tiny" onclick="prospectAction('${p.id}','Found')" title="Take this job out of line">Remove</button>` : prospectRunning(p) ? '<span class="mut">running</span>' :
         `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Queued')">Apply</button>
@@ -1035,6 +1050,188 @@ PAGES.prospects = () => {
     `<tr><td colspan="6">${emptyState('No jobs here yet', one ? 'Press "Find new jobs" above.' : '')}</td></tr>`) +
     '</table></div>' + (pg.total ? pagerHtml(pg, 'prosPage', 'prosSize', [25, 50, 100]) : '') + '</div>';
 };
+
+/* --------------------------------- NHS jobs --------------------------------- */
+
+const NHS = { setup: {}, loading: {} }; // candidate id -> dashNHSSetup answer
+
+function nhsTag(p){ return `<span class="chip c-wait" style="margin-right:6px">NHS${p.nhs && p.nhs.band ? ' · ' + esc(p.nhs.band) : ''}</span>`; }
+
+/** Days from today to an ISO date (negative once it has passed), or null. */
+function daysUntil(iso){
+  if(!iso) return null;
+  const [y, m, d] = iso.split('-').map(Number);
+  return Math.round((new Date(y, m - 1, d) - new Date(new Date().setHours(0, 0, 0, 0))) / DAY);
+}
+function closingCell(iso){
+  const n = daysUntil(iso);
+  if(n === null) return '<span class="mut">not given</span>';
+  const day = new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  if(n < 0) return `<span class="mut">${day}</span><div class="small" style="color:var(--red)">closed</div>`;
+  const soon = n <= 2;
+  return `<b ${soon ? 'style="color:var(--red)"' : ''}>${day}</b><div class="small ${soon ? '' : 'mut'}" ${soon ? 'style="color:var(--red)"' : ''}>${n === 0 ? 'closes today' : n === 1 ? 'closes tomorrow' : 'in ' + n + ' days'}</div>`;
+}
+
+function nhsSetup(cand){
+  if(!cand || NHS.setup[cand] || NHS.loading[cand]) return NHS.setup[cand] || null;
+  NHS.loading[cand] = true;
+  rpc('dashNHSSetup', cand).then(r => { NHS.setup[cand] = r; }).catch(fail).finally(() => { NHS.loading[cand] = false; if(view === 'nhs') render(); });
+  return null;
+}
+
+PAGES.nhs = () => {
+  const persisted = loadFindJobsCandidate();
+  if(F.pCand === undefined) F.pCand = persisted && D.candidates.some(c => c.id === persisted) ? persisted : (D.candidates[0] ? D.candidates[0].id : '');
+  const cand = F.pCand;
+  const setup = nhsSetup(cand);
+  const all = D.prospects.filter(p => p.cand === cand && p.nhs);
+  const open = p => { const n = daysUntil(p.nhs.closing); return n === null || n >= 0; };
+  const applicable = all.filter(p => FOUND_STATUSES.includes(p.status) && open(p) && !isAdzunaLink(p.url)).length;
+  const inLine = all.filter(p => p.status === 'Queued').length;
+
+  let rows = all;
+  if(!F.nhsShowClosed) rows = rows.filter(p => open(p) || !FOUND_STATUSES.includes(p.status));
+  if(F.nhsStatus) rows = rows.filter(p => p.status === F.nhsStatus);
+  if(F.nhsQ) rows = rows.filter(p => matches(F.nhsQ, p.company, p.title, p.nhs.place, p.nhs.band, p.nhs.ref));
+  const statuses = uniq(all.map(p => p.status)).sort();
+  if((F.nhsSort || 'closing') === 'closing'){
+    const key = p => { const n = daysUntil(p.nhs.closing); return n === null ? 1e9 : n < 0 ? 2e9 - n : n; }; // open soonest first, undated, then closed
+    rows = rows.slice().sort((a, b) => key(a) - key(b) || (b.found - a.found));
+  } else rows = rows.slice().sort((a, b) => (b.found || 0) - (a.found || 0));
+  const pg = paginate(rows, 'nhsPage', F.nhsSize || 25);
+  const closedHidden = all.filter(p => !open(p) && FOUND_STATUSES.includes(p.status)).length;
+
+  return header('NHS jobs', 'Search NHS Jobs for a candidate by role, place, pay band and contract, then press <b>Apply</b>. NHS applications are filled section by section and come to you for approval like any other.') +
+    `<div class="card">
+      <div class="toolbar" style="margin-bottom:0">
+        <div class="grow"><label for="nCand">Candidate</label><select id="nCand" onchange="setFindJobsCandidate(this.value)">${candOpts(cand)}</select></div>
+      </div>
+    </div>` +
+    (cand ? nhsReadinessHtml(cand, setup) + nhsSearchHtml(cand, setup) : '') +
+    `<div class="card">
+      <div class="acts">
+        <span class="mut"><b style="color:var(--ink)">${applicable}</b> open NHS job${applicable === 1 ? '' : 's'} to choose from. Apply to the ones closing soonest:</span>
+        ${[5, 10, 20].map(n => `<button class="btn ghost tiny qbtn" onclick="queueNHS(${n})" ${applicable ? '' : 'disabled'}>${n}</button>`).join('')}
+        <button class="btn ghost tiny qbtn" onclick="queueNHS(0)" ${applicable ? '' : 'disabled'}>All ${applicable || ''}</button>
+        ${inLine ? `<span class="mut">· ${inLine} in line</span>` : ''}
+        <span class="mut" id="nMsg"></span>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div><label>Status</label><select onchange="setFilter('nhsStatus',this.value)"><option value="">Any status</option>${statuses.map(v => `<option value="${esc(v)}" ${v === F.nhsStatus ? 'selected' : ''}>${esc(prospectLabel(v))}</option>`).join('')}</select></div>
+      <div><label>Sort</label><select onchange="setFilter('nhsSort',this.value)">
+        <option value="closing" ${(F.nhsSort || 'closing') === 'closing' ? 'selected' : ''}>Closing soonest first</option><option value="newest" ${F.nhsSort === 'newest' ? 'selected' : ''}>Newest found first</option></select></div>
+      <div class="grow"><label>Search</label><input type="search" placeholder="Employer, role, place, band or reference" value="${esc(F.nhsQ || '')}" oninput="setSearch('nhsQ',this)"></div>
+      <div style="flex:0;min-width:max-content"><label class="tog" style="margin-bottom:9px"><input type="checkbox" ${F.nhsShowClosed ? 'checked' : ''} onchange="setFilter('nhsShowClosed',this.checked)"> Show closed${closedHidden && !F.nhsShowClosed ? ' (' + closedHidden + ')' : ''}</label></div>
+    </div>
+    <div class="card flush"><div class="tablewrap"><table><tr><th>Closes</th><th>Role / employer</th><th>Band &amp; pay</th><th>Place</th><th>Status</th><th></th></tr>` +
+    (pg.rows.length ? pg.rows.map(p => {
+      const closed = !open(p);
+      return `<tr>
+      <td class="nowrap">${closingCell(p.nhs.closing)}</td>
+      <td><b>${esc(p.title)}</b>${p.url ? ` <a href="${esc(p.url)}" class="small" target="_blank" rel="noopener">advert</a>` : ''}<br><span class="mut">${esc(p.company)}</span>${p.nhs.ref ? `<div class="mut small">Ref ${esc(p.nhs.ref)}</div>` : ''}</td>
+      <td>${p.nhs.band ? `<b>${esc(p.nhs.band)}</b><br>` : ''}<span class="mut small">${esc(p.nhs.salary || '')}</span>${p.nhs.contract ? `<div class="mut small">${esc(p.nhs.contract)}</div>` : ''}</td>
+      <td class="mut small">${esc(p.nhs.place || '')}</td>
+      <td>${prospectChip(p.status)}${p.notes && !FOUND_STATUSES.includes(p.status) && p.status !== 'Queued' && !prospectRunning(p) ? `<div class="mut small" style="margin-top:3px;max-width:280px">${esc(p.notes)}</div>` : ''}${p.queuedBy && (p.status === 'Queued' || prospectRunning(p)) ? `<div class="mut small" style="margin-top:3px">Queued by ${esc(personName(p.queuedBy))}</div>` : ''}</td>
+      <td><div class="acts" style="justify-content:flex-end">${p.status === 'Queued' ? `<span class="mut">in line</span>
+         <button class="btn ghost tiny" onclick="prospectAction('${p.id}','Found')" title="Take this job out of line">Remove</button>` : prospectRunning(p) ? '<span class="mut">running</span>' :
+        closed && FOUND_STATUSES.includes(p.status) ? '<span class="mut">closed</span>' :
+        `${FOUND_STATUSES.includes(p.status) || /^Skipped/.test(p.status) ? `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Queued')">Apply</button>` : ''}
+         ${FOUND_STATUSES.includes(p.status) ? `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Skipped')">Skip</button>` : ''}`}</div></td>
+      </tr>`; }).join('') :
+    `<tr><td colspan="6">${emptyState(all.length ? 'Nothing matches these filters' : 'No NHS jobs found for this candidate yet', all.length ? '' : 'Set the search above and press "Search NHS Jobs".')}</td></tr>`) +
+    '</table></div>' + (pg.total ? pagerHtml(pg, 'nhsPage', 'nhsSize', [25, 50, 100]) : '') + '</div>';
+};
+
+/** What NHS applications will take from this candidate's record, and what will be left for a person. */
+function nhsReadinessHtml(cand, setup){
+  if(!setup) return `<div class="card"><span class="mut">Checking ${esc(candName(cand))}'s NHS details…</span></div>`;
+  const items = setup.basics.concat(setup.answers);
+  const missing = items.filter(i => !i.filled);
+  const answered = setup.answers.filter(a => a.filled).length;
+  return `<div class="card">
+    <div class="top" style="margin-bottom:6px"><h2>Ready for NHS applications? ${answered} of ${setup.answers.length} NHS answers on file</h2>
+      <button class="btn ghost tiny" onclick="editCandidate('${esc(cand)}')">Fill in details</button></div>
+    <div class="acts" style="flex-wrap:wrap;gap:6px">${items.map(i => `<span class="chip ${i.filled ? 'c-sub' : 'c-prog'}">${i.filled ? '✓' : '–'} ${esc(i.label)}</span>`).join('')}</div>
+    ${missing.length ? `<div class="mut small" style="margin-top:8px">Missing ones aren't guessed: on every NHS application that section is left for a person and listed in the review item. Only the candidate can give these answers.</div>` : ''}
+  </div>`;
+}
+
+function nhsSearchHtml(cand, setup){
+  if(!setup) return '';
+  const c = setup.criteria;
+  const v = F.nhsForm && F.nhsForm.cand === cand ? F.nhsForm : { cand, keywords: c.keywords.join(', '), locations: c.locations.join(', '),
+    distance: String(c.distance || ''), bands: c.bands, contract: c.contract, pattern: c.pattern, loose: !!c.loose, save: true };
+  F.nhsForm = v;
+  const set = (k, val) => `F.nhsForm.${k}=${val}`;
+  return `<div class="card">
+    <h2 style="margin-bottom:10px">Search NHS Jobs${setup.saved ? ' <span class="chip c-sub" style="vertical-align:middle">saved - runs every morning</span>' : ''}</h2>
+    <div class="toolbar" style="margin-bottom:8px">
+      <div class="grow"><label for="nKw">Roles</label><input id="nKw" value="${esc(v.keywords)}" placeholder="e.g. staff nurse, ward manager" oninput="${set('keywords', 'this.value')}"></div>
+      <div class="grow"><label for="nLoc">Places</label><input id="nLoc" value="${esc(v.locations)}" placeholder="e.g. Leeds, Manchester (blank = all of the UK)" oninput="${set('locations', 'this.value')}"></div>
+      <div style="flex:0 1 130px"><label for="nDist">Within</label><select id="nDist" onchange="${set('distance', 'this.value')}">
+        ${[['', 'Site default'], ['5', '5 miles'], ['10', '10 miles'], ['20', '20 miles'], ['30', '30 miles'], ['50', '50 miles'], ['100', '100 miles']]
+          .map(([val, l]) => `<option value="${val}" ${String(v.distance) === val ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    </div>
+    <label>Pay bands <span class="mut small">(none ticked = any band)</span></label>
+    <div class="acts" style="flex-wrap:wrap;gap:10px;margin:4px 0 10px">${setup.bands.map(b => `<label class="tog"><input type="checkbox" ${v.bands.includes(b.code) ? 'checked' : ''}
+      onchange="F.nhsForm.bands = this.checked ? F.nhsForm.bands.concat('${b.code}') : F.nhsForm.bands.filter(x => x !== '${b.code}')"> ${esc(b.label)}</label>`).join('')}</div>
+    <div class="toolbar" style="margin-bottom:8px">
+      <div style="flex:0 1 180px"><label for="nCon">Contract</label><select id="nCon" onchange="${set('contract', 'this.value')}"><option value="">Any</option>${setup.contracts.map(x => `<option ${v.contract === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+      <div style="flex:0 1 180px"><label for="nPat">Hours</label><select id="nPat" onchange="${set('pattern', 'this.value')}"><option value="">Any</option>${setup.patterns.map(x => `<option value="${esc(x)}" ${v.pattern === x ? 'selected' : ''}>${esc(x.replace('-', ' '))}</option>`).join('')}</select></div>
+      <div style="flex:0 1 auto;align-self:flex-end"><label class="tog" style="margin-bottom:9px" title="NHS Jobs also returns jobs that only mention a searched word ('staff' brings back electricians). Normally only jobs whose title matches the role are kept."><input type="checkbox" ${v.loose ? 'checked' : ''} onchange="${set('loose', 'this.checked')}"> Include loose matches</label></div>
+      <div class="grow" style="align-self:flex-end"><label class="tog" style="margin-bottom:9px"><input type="checkbox" ${v.save ? 'checked' : ''} onchange="${set('save', 'this.checked')}"> Save as ${esc(candName(cand))}'s NHS search and run it every morning</label></div>
+    </div>
+    <div class="acts">
+      <button class="btn primary" onclick="findNHSJobs()">Search NHS Jobs</button>
+      ${setup.saved ? `<button class="btn ghost tiny" onclick="clearNHSSearch()">Stop the daily NHS search</button>` : ''}
+      <span class="mut" id="nhsMsg">${v.keywords ? '' : 'Add a role to search for (the candidate has no preferred roles).'}</span>
+    </div>
+  </div>`;
+}
+
+function findNHSJobs(){
+  const cand = F.pCand, v = F.nhsForm;
+  if(!cand || !v) return;
+  if(!String(v.keywords || '').trim()) { toast('Add at least one role to search for'); return; }
+  const criteria = { keywords: v.keywords, locations: v.locations, distance: v.distance, bands: v.bands, contract: v.contract, pattern: v.pattern, loose: !!v.loose };
+  const combos = Math.max(1, v.keywords.split(',').filter(x => x.trim()).length) * Math.max(1, String(v.locations || '').split(',').filter(x => x.trim()).length) * Math.max(1, v.bands.length);
+  document.getElementById('nhsMsg').textContent = `Searching NHS Jobs (${combos} search${combos > 1 ? 'es' : ''})…`;
+  rpc('dashFindNHSJobs', cand, criteria, !!v.save)
+    .then(r => {
+      if(r.busy) { toast('A search for this candidate is already running - its results will appear here'); return; }
+      delete NHS.setup[cand]; // saved or not, show what is now on record
+      toast(`Found ${r.found} NHS jobs, ${r.added} new` + (r.offTopic ? `, ${r.offTopic} off-topic left out` : '') + (r.closedSkipped ? `, ${r.closedSkipped} already closed left out` : ''));
+      if(r.errors && r.errors.length) toast(r.errors[0], true);
+      load();
+    })
+    .catch(e => { document.getElementById('nhsMsg').textContent = ''; fail(e); });
+}
+
+async function clearNHSSearch(){
+  const cand = F.pCand;
+  const ok = await dialog({ title: 'Stop the daily NHS search for ' + candName(cand) + '?', ok: 'Stop it',
+    body: 'NHS jobs already found stay. You can search and save again at any time.' });
+  if(!ok) return;
+  rpc('dashClearNHSSearch', cand).then(() => { delete NHS.setup[cand]; F.nhsForm = null; toast('Daily NHS search stopped'); render(); }).catch(fail);
+}
+
+/** Queue the open NHS jobs closing soonest for the selected candidate (0 = all of them). */
+function queueNHS(limit){
+  const cand = F.pCand;
+  if(!cand) return;
+  document.getElementById('nMsg').textContent = 'Queuing…';
+  document.querySelectorAll('.qbtn').forEach(b => b.disabled = true);
+  rpc('dashQueueAllFound', cand, limit || 0, 'NHS')
+    .then(r => {
+      const ids = new Set(r.ids || []);
+      D.prospects.forEach(p => { if(ids.has(String(p.id))) p.status = 'Queued'; });
+      render();
+      toast(r.queued ? `${r.queued} NHS job${r.queued > 1 ? 's' : ''} in line to apply - the extension picks them up within a few minutes` : 'Nothing to add.');
+      load(true);
+    })
+    .catch(e => { render(); fail(e); });
+}
 
 PAGES.generate = () => header('Write a CV by hand', 'A tailored CV and cover letter for one job, without applying - both appear under Documents to check. To apply, use Find jobs instead.') +
   `<div class="card">
@@ -1982,6 +2179,7 @@ const HELP_HTML = `
 
 <div class="card">
 <h2>NHS applications</h2>
+<p class="mut"><b>Finding NHS jobs:</b> open <b>NHS jobs</b>, pick the candidate and search NHS Jobs directly by role, place, distance, pay band, contract and hours. Tick <b>Save</b> and that search also runs every morning. Results show band, pay and closing date, closing soonest first; closed vacancies are left out, and so are jobs whose title doesn't match the role (tick <b>Include loose matches</b> to keep them). The card at the top shows which of the candidate's NHS answers are missing - <b>Fill in details</b> to add them.</p>
 <p class="mut">On an NHS Jobs application (the task list at jobs.nhs.uk), the extension works through the sections itself: contact details, right to work, CV text, and an AI-written supporting statement from the job advert (its doc is linked in the review item). Employment history, education, training, references and anything it doesn't recognise are left for a person and listed in the review item - complete them in the open tab before approving. The legal declaration and monitoring sections (criminal convictions, fitness to practise, guaranteed interview scheme, equality and diversity, socio-economic background) are filled only from the candidate's own answers in their Candidates row (columns starting "NHS..."), and only when the answer matches one option exactly - otherwise they're flagged too. After approval it submits from the task list, and a Trac claim/verify follow-up is added automatically. Adverts whose Apply button leads to Trac or a trust's own site are filled like any other application form.</p>
 </div>
 

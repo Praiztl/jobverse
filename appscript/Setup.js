@@ -98,6 +98,7 @@ var JV = {
     ['RAPIDAPI_KEY', '', 'Free/metered at rapidapi.com, subscribe to the JSearch API. Broader global coverage for the Prospect Finder.'],
     ['JSEARCH_COUNTRY', '', 'Optional two-letter country (gb, ng, ca...) JSearch searches when a preferred location is blank, "Remote" or a place it does not recognise. Blank uses the first ADZUNA_COUNTRY.'],
     ['PROSPECT_SOURCES','adzuna,reed,jsearch,nhs,workable,myjobmag', 'Comma separated sources to search: adzuna, reed, jsearch (Google for Jobs - brings in LinkedIn, Indeed, Glassdoor, Civil Service Jobs, Jobberman listings), remotive, nhs (NHS Jobs, incl. Trac-run vacancies), jobbank (Canada Job Bank, Canada-wide), workable, myjobmag (Nigeria). A source with no key set is skipped silently.'],
+    ['NHS_RESULTS_PER_SEARCH', '20', 'NHS jobs page: how many vacancies each role/place/band combination of an NHS Jobs search brings back (two feed pages at most).'],
     ['NHS_TRAC_FOLLOWUP_DEFAULT_DAYS', '14', 'If the vacancy closing date cannot be found on the NHS Jobs page, the Trac follow-up is scheduled this many days out instead.'],
     ['FOLLOWUP_DAYS_AFTER_SUBMIT', '7', 'Every submitted application appears on Follow-ups straight away; the reminder to chase the employer falls due this many days after submission.'],
     ['LOG_AI_STEPS', 'off', 'on = also write every per-field, click and navigation AI answer to the AIOutputs tab (for debugging). off = skip them: faster form filling and a much smaller spreadsheet.'],
