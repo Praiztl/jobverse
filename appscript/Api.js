@@ -301,9 +301,9 @@ function startApplicationLocked_(req) {
   if (todayCount >= limit) return { throttled: true, limit: limit };
 
   var appId = newId_('APP');
-  ensureColumns_('Applications', ['Owner']);
+  ensureColumns_('Applications', req.closingDate ? ['Owner', 'ClosingDate'] : ['Owner']);
   appendObject_('Applications', {
-    Owner: callerId_(),
+    Owner: callerId_(), ClosingDate: req.closingDate || '',
     ApplicationID: appId, CreatedAt: new Date(), CandidateID: req.candidateId,
     JobID: req.jobId || '', Company: req.company || '', JobTitle: req.jobTitle || '',
     JobURL: req.jobUrl || '', ATS: req.ats || '', Status: 'In Progress', DedupeHash: hash
@@ -725,6 +725,11 @@ function apiConfirmSubmission_(req) {
   // The submission is recorded either way - a follow-up hiccup mustn't make the caller think it wasn't
   try { createSubmissionFollowUp_(app); }
   catch (e) { logActivity_('system', 'followup_error', 'application', req.applicationId, e.message); }
+  // NHS applications are claimed and verified on Trac once the vacancy closes
+  if (/^(NHS Jobs|Trac)$/.test(app.ATS || '')) {
+    try { createNHSTracFollowUp_(app.CandidateID, app.ApplicationID, app.Company, app.JobTitle, app.ClosingDate || ''); }
+    catch (e) { logActivity_('system', 'followup_error', 'application', req.applicationId, 'Trac follow-up: ' + e.message); }
+  }
   return { recorded: true, screenshotUrl: shotUrl };
 }
  
@@ -914,7 +919,8 @@ function apiGetCandidateCVText_(req) {
 function apiGenerateNHSStatement_(req) {
   var jobId = runJobAnalyst_(req.candidateId, req.jobUrl, req.jdText, 'NHS Jobs');
   var result = runNHSSupportingStatement_(req.candidateId, jobId, req.tone || 'NHS');
-  return { jobId: jobId, statementText: result.text, docUrl: result.docUrl };
+  var job = findRow_('Jobs', 'JobID', jobId) || {};
+  return { jobId: jobId, statementText: result.text, docUrl: result.docUrl, company: job.Company || '', title: job.Title || job.JobTitle || '' };
 }
  
 function apiCreateNHSFollowUp_(req) {
