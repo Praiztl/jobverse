@@ -130,7 +130,7 @@ function apiGetCandidatePayload_(req) {
       minSalary: c.MinSalary, noticePeriod: c.NoticePeriod, linkedin: link(c.LinkedIn),
       github: link(c.GitHub), portfolio: link(c.Portfolio), relocate: c.WillingToRelocate,
       workModel: c.WorkModel, employmentType: c.EmploymentType,
-      registrations: c.Registrations, nationality: c.Nationality,
+      registrations: c.Registrations, nationality: c.Nationality, gender: c.Gender,
       NHSUnspentConvictions: c.NHSUnspentConvictions, NHSFitnessToPractice: c.NHSFitnessToPractice,
       NHSDisabilityGIS: c.NHSDisabilityGIS, NHSEthnicity: c.NHSEthnicity,
       NHSReligion: c.NHSReligion, NHSSexualOrientation: c.NHSSexualOrientation,
@@ -1333,12 +1333,19 @@ function buildDashData_() {
   var followUpRows = dashFollowUps_(apps);
   return {
     candidates: readRows_('Candidates', ['CandidateID', 'FullName', 'Email', 'Status', 'Active',
-      'TargetApplications', 'PreferredRoles', 'Location', 'CreatedAt']).map(function (c) {
+      'TargetApplications', 'PreferredRoles', 'Location', 'CreatedAt', 'NHSCandidate', 'NHSSearch']
+      .concat(NHS_ANSWER_FIELDS_.map(function (f) { return f[0]; }))).map(function (c) {
+      var nhs = isNHSCandidate_(c);
       return { id: c.CandidateID, name: c.FullName, email: c.Email, status: c.Status,
                active: String(c.Active).toUpperCase() !== 'FALSE',
                target: parseInt(c.TargetApplications || '0', 10) || 0,
                applied: countByCand[c.CandidateID] || 0,
-               roles: c.PreferredRoles, location: c.Location, created: String(c.CreatedAt) };
+               roles: c.PreferredRoles, location: c.Location, created: String(c.CreatedAt),
+               nhs: nhs, nhsSearch: !!c.NHSSearch,
+               // The NHS answers still missing: each one stops every NHS application for a person
+               nhsMissing: nhs ? NHS_ANSWER_FIELDS_.filter(function (f) {
+                 return !String(c[f[0]] == null ? '' : c[f[0]]).trim() || isPlaceholderValue_(c[f[0]]);
+               }).map(function (f) { return f[1]; }) : [] };
     }),
     applications: apps.map(function (a) {
       var errors = String(a.ErrorLog || '').trim().split('\n');

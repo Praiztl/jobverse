@@ -34,7 +34,18 @@ var FIELD_ALIASES = {
   GitHub: ['github'],
   Portfolio: ['portfolio', 'website'],
   CV: ['upload your cv', 'cv', 'resume'],
-  Certificates: ['certificate']
+  Certificates: ['certificate'],
+  // The NHS page of the form (NHSIntake.gs) - the candidate's own answers
+  NHSCandidate: ['applying for nhs jobs'],
+  NHSUnspentConvictions: ['unspent convictions'],
+  NHSConvictionDetails: ['details of your unspent convictions'],
+  NHSFitnessToPractice: ['fitness to practise'],
+  NHSFitnessDetails: ['details of the fitness to practise'],
+  NHSDisabilityGIS: ['guaranteed interview scheme'],
+  NHSEthnicity: ['ethnic group'],
+  NHSReligion: ['religion or belief'],
+  NHSSexualOrientation: ['sexual orientation'],
+  NHSSocioEconomicBackground: ['main household earner']
 };
 
 function onFormSubmit(e) {
@@ -74,7 +85,9 @@ function onFormSubmit(e) {
       return fid;
     });
 
-    appendObject_('Candidates', {
+    var nhs = nhsIntakeFields_(answers);
+    if (nhs.NHSCandidate) ensureColumns_('Candidates', ['NHSCandidate']);
+    appendObject_('Candidates', Object.assign({
       CandidateID: candidateId,
       CreatedAt: new Date(),
       Status: 'New',
@@ -110,7 +123,7 @@ function onFormSubmit(e) {
       CVFileID: cvId,
       CertificateFileIDs: certIds.join(','),
       DriveFolderID: folder.getId()
-    });
+    }, nhs));
 
     logActivity_('form', 'candidate_created', 'candidate', candidateId, answers.FullName || candidateId);
 

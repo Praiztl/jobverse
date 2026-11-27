@@ -146,6 +146,8 @@ function dashNHSSetup(key, candidateId) {
   return {
     criteria: nhsSearchCriteria_(cand, null),
     saved: !!cand.NHSSearch,
+    nhsCandidate: isNHSCandidate_(cand),
+    intakeReady: nhsIntakeQuestionsAdded_(),
     bands: NHS_BANDS_.map(function (b) { return { code: b, label: nhsBandLabel_(b) }; }),
     contracts: NHS_CONTRACTS_, patterns: NHS_PATTERNS_,
     answers: NHS_ANSWER_FIELDS_.map(function (f) { return { key: f[0], label: f[1], filled: filled(cand[f[0]]) }; }),
@@ -165,8 +167,9 @@ function dashFindNHSJobs(key, candidateId, criteria, save) {
   if (save) {
     var cand = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID']);
     if (!cand) throw new Error('Candidate not found');
-    ensureColumns_('Candidates', ['NHSSearch']);
-    updateRow_('Candidates', cand._row, { NHSSearch: JSON.stringify(clean) });
+    ensureColumns_('Candidates', ['NHSSearch', 'NHSCandidate']);
+    // A saved NHS search makes them an NHS candidate
+    updateRow_('Candidates', cand._row, { NHSSearch: JSON.stringify(clean), NHSCandidate: 'Yes' });
     logActivity_(dashActor_(), 'nhs_search_saved', 'candidate', candidateId, JSON.stringify(clean).slice(0, 300));
   }
   return withCandidateSearch_(candidateId, function () { return searchNHSJobs_(candidateId, clean); });

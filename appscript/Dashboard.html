@@ -246,7 +246,7 @@ function can(perm){ return (ME.perms || []).includes(perm); }
 const ACTIONS_BY_PERM = {
   work: ['approveApp', 'approveGroup', 'dismissDocs', 'dismissOldDocs', 'retrySubmit', 'decide', 'rejectApp', 'dropApp', 'findJobs', 'gen', 'markAccountCreated', 'markSubmitted',
          'prospectAction', 'queueAll', 'findNHSJobs', 'queueNHS', 'clearNHSSearch', 'resolveFollowUp', 'retryApp', 'retryRevision', 'snoozeFollowUp', 'updateDoc'],
-  admin: ['clearLog', 'delCandidate', 'revealPassword']
+  admin: ['clearLog', 'delCandidate', 'revealPassword', 'addNHSIntake']
 };
 (function applyRole(){
   const hide = [], lock = [];
@@ -254,7 +254,7 @@ const ACTIONS_BY_PERM = {
     if(can(p)) return;
     ACTIONS_BY_PERM[p].forEach(fn => hide.push(`[onclick*="${fn}("]`, `select[onchange*="${fn}("]`));
   });
-  if(!can('work')) lock.push('[onchange*="setTarget("]', '[onchange*="setActive("]', '.tog:has([onchange*="setActive("])');
+  if(!can('work')) lock.push('[onchange*="setTarget("]', '[onchange*="setActive("]', '.tog:has([onchange*="setActive("])', '.tog:has([onchange*="setNHS("])');
   if(!can('work')) hide.push('nav button[data-v="generate"]');
   const css = (hide.length ? hide.join(',') + '{display:none!important}' : '') + (lock.length ? lock.join(',') + '{pointer-events:none;opacity:.5}' : '');
   if(css){ const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); }
@@ -713,6 +713,10 @@ PAGES.home = () => {
   readyApps().slice(0, 3).forEach(a => todo.push({ text: `Approve <b>${esc(a.company)}</b> - ${esc(a.title)} for ${esc(candName(a.cand))}`, meta: 'Form filled - check the CV and cover letter, then Approve & submit', to: `'applications',{appTab:'review'}`, main: true }));
   D.applications.filter(a => appInfo(a).group === 'sentback').slice(0, 3).forEach(a => todo.push({ text: `Sent back: <b>${esc(a.company)}</b> - ${esc(a.title)} for ${esc(candName(a.cand))}`, meta: 'Update the documents, then Run again', to: `'applications',{appTab:'sentback'}` }));
   groups.slice(0, 3).forEach(g => todo.push({ text: `Check documents for <b>${esc(g.summary)}</b> (${esc(candName(g.cand))})`, meta: g.items.map(t => DOC_LABEL[t.type] || t.type).join(', '), to: `'reviews'` }));
+  D.candidates.filter(c => c.active && c.nhs && c.nhsMissing && c.nhsMissing.length).slice(0, 3).forEach(c => todo.push({
+    text: `<b>${esc(c.name)}</b> is missing ${c.nhsMissing.length} NHS answer${c.nhsMissing.length > 1 ? 's' : ''}`,
+    meta: 'Every NHS application stops for a person at: ' + esc(c.nhsMissing.join(', ')) + '. Only the candidate can give these.',
+    to: `'nhs',{pCand:'${esc(c.id)}'}` }));
   att.slice(0, 3).forEach(a => todo.push({ text: `<b>${esc(a.company)}</b> - ${esc(a.title)} (${esc(candName(a.cand))})`, meta: appInfo(a).label, to: `'applications',{appTab:'attention'}` }));
   due.slice(0, 3).forEach(f => todo.push({ text: `Check for a reply from <b>${esc(f.company)}</b> (${esc(candName(f.cand))})`, meta: 'Follow-up due ' + esc(f.due), to: `'followups'` }));
 
@@ -1072,6 +1076,25 @@ function closingCell(iso){
   return `<b ${soon ? 'style="color:var(--red)"' : ''}>${day}</b><div class="small ${soon ? '' : 'mut'}" ${soon ? 'style="color:var(--red)"' : ''}>${n === 0 ? 'closes today' : n === 1 ? 'closes tomorrow' : 'in ' + n + ' days'}</div>`;
 }
 
+/** NHS candidates first, under their own heading. */
+function nhsCandOpts(sel){
+  const opt = c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name || c.id)}${c.nhs && c.nhsMissing && c.nhsMissing.length ? ' (' + c.nhsMissing.length + ' NHS answers missing)' : ''}</option>`;
+  const nhs = D.candidates.filter(c => c.nhs), rest = D.candidates.filter(c => !c.nhs);
+  if(!nhs.length) return `<option value="" disabled ${sel ? '' : 'selected'}>No NHS candidates yet - mark one on Candidates</option>` + rest.map(opt).join('');
+  return `<optgroup label="NHS candidates">${nhs.map(opt).join('')}</optgroup>` + (rest.length ? `<optgroup label="Other candidates">${rest.map(opt).join('')}</optgroup>` : '');
+}
+
+async function addNHSIntake(){
+  const ok = await dialog({ title: 'Add the NHS questions to the intake form?', ok: 'Add them',
+    body: 'Adds one question at the end of the live intake form - "Are you applying for NHS jobs?" - and, for those who answer Yes, a page with the NHS declarations and equality questions. Nothing already in the form changes, and earlier responses are untouched.' });
+  if(!ok) return;
+  rpc('dashAddNHSIntakeQuestions').then(r => {
+    Object.keys(NHS.setup).forEach(k => delete NHS.setup[k]);
+    toast(r.already ? 'The intake form already had the NHS questions' : 'NHS questions added to the intake form');
+    render();
+  }).catch(fail);
+}
+
 function nhsSetup(cand){
   if(!cand || NHS.setup[cand] || NHS.loading[cand]) return NHS.setup[cand] || null;
   NHS.loading[cand] = true;
@@ -1082,7 +1105,10 @@ function nhsSetup(cand){
 PAGES.nhs = () => {
   const persisted = loadFindJobsCandidate();
   if(F.pCand === undefined) F.pCand = persisted && D.candidates.some(c => c.id === persisted) ? persisted : (D.candidates[0] ? D.candidates[0].id : '');
+  // Arriving with someone who isn't an NHS candidate (picked on Find jobs, say): start on the first NHS candidate instead
+  if(!NHS.picked && !(D.candidates.find(c => c.id === F.pCand) || {}).nhs) { const first = D.candidates.find(c => c.nhs); if(first) F.pCand = first.id; }
   const cand = F.pCand;
+  const candRow = D.candidates.find(c => c.id === cand) || {};
   const setup = nhsSetup(cand);
   const all = D.prospects.filter(p => p.cand === cand && p.nhs);
   const open = p => { const n = daysUntil(p.nhs.closing); return n === null || n >= 0; };
@@ -1104,9 +1130,12 @@ PAGES.nhs = () => {
   return header('NHS jobs', 'Search NHS Jobs for a candidate by role, place, pay band and contract, then press <b>Apply</b>. NHS applications are filled section by section and come to you for approval like any other.') +
     `<div class="card">
       <div class="toolbar" style="margin-bottom:0">
-        <div class="grow"><label for="nCand">Candidate</label><select id="nCand" onchange="setFindJobsCandidate(this.value)">${candOpts(cand)}</select></div>
+        <div class="grow"><label for="nCand">Candidate</label><select id="nCand" onchange="setFindJobsCandidate(this.value)">${nhsCandOpts(cand)}</select></div>
       </div>
     </div>` +
+    (setup && !setup.intakeReady && can('admin') ? `<div class="note warn"><b>The intake form doesn't ask about NHS jobs yet.</b> Add the NHS questions so new candidates say whether they want NHS jobs and give their own NHS answers.
+      <button class="btn ghost tiny" style="margin-left:8px" onclick="addNHSIntake()">Add NHS questions to the intake form</button></div>` : '') +
+    (cand && !candRow.nhs ? `<div class="note">${esc(candName(cand))} isn't marked as an NHS candidate. <button class="linkbtn" onclick="setNHS('${esc(cand)}', true)">Mark as NHS candidate</button> - or save an NHS search below, which marks them too.</div>` : '') +
     (cand ? nhsReadinessHtml(cand, setup) + nhsSearchHtml(cand, setup) : '') +
     `<div class="card">
       <div class="acts">
@@ -1248,28 +1277,35 @@ PAGES.candidates = () => {
   if(F.candQ) rows = rows.filter(c => matches(F.candQ, c.name, c.email, c.id, c.roles, c.location));
   if(F.candActive === 'active') rows = rows.filter(c => c.active);
   if(F.candActive === 'inactive') rows = rows.filter(c => !c.active);
+  if(F.candNHS === 'nhs') rows = rows.filter(c => c.nhs);
+  if(F.candNHS === 'other') rows = rows.filter(c => !c.nhs);
   return header('Candidates', 'New candidates arrive from the intake Google Form. Inactive candidates are skipped everywhere; nothing is deleted.') +
     `<div class="toolbar">
       <div><label>Show</label><select onchange="setFilter('candActive',this.value)">
         <option value="">Everyone</option><option value="active" ${F.candActive==='active'?'selected':''}>Active</option><option value="inactive" ${F.candActive==='inactive'?'selected':''}>Inactive</option></select></div>
+      <div><label>NHS</label><select onchange="setFilter('candNHS',this.value)">
+        <option value="">All candidates</option><option value="nhs" ${F.candNHS==='nhs'?'selected':''}>NHS candidates (${D.candidates.filter(c => c.nhs).length})</option><option value="other" ${F.candNHS==='other'?'selected':''}>Not NHS</option></select></div>
       <div class="grow"><label>Search</label><input type="search" placeholder="Name, email, role or location" value="${esc(F.candQ || '')}" oninput="setSearch('candQ',this)"></div>
     </div>
-    <div class="card flush"><div class="tablewrap"><table><tr><th>Candidate</th><th>Looking for</th><th>Applied</th><th>Target</th><th>Active</th><th></th></tr>` +
+    <div class="card flush"><div class="tablewrap"><table><tr><th>Candidate</th><th>Looking for</th><th>Applied</th><th>Target</th><th>Active</th><th>NHS</th><th></th></tr>` +
     (rows.length ? rows.map(c => {
       const pct = c.target > 0 ? Math.min(100, Math.round(100 * c.applied / c.target)) : 0;
       return `<tr>
-        <td><b>${esc(c.name)}</b><br><span class="mut">${esc(c.email || '')}</span><br><span class="mut small">${esc(c.id)}${c.status ? ' · ' + esc(c.status) : ''}</span></td>
+        <td><b>${esc(c.name)}</b>${c.nhs ? ' <span class="chip c-wait">NHS</span>' : ''}<br><span class="mut">${esc(c.email || '')}</span><br><span class="mut small">${esc(c.id)}${c.status ? ' · ' + esc(c.status) : ''}</span></td>
         <td>${esc(c.roles || '-')}${c.location ? `<br><span class="mut">${esc(c.location)}</span>` : ''}</td>
         <td class="nowrap">${c.applied}${c.target > 0 ? ' of ' + c.target : ''}${c.target > 0 ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</td>
         <td><input type="number" min="0" value="${c.target}" style="width:76px;padding:5px" aria-label="Target applications for ${esc(c.name)}" title="0 = no limit" onchange="setTarget('${c.id}', this.value)"></td>
         <td><label class="tog"><input type="checkbox" ${c.active?'checked':''} onchange="setActive('${c.id}', this.checked)"> <span>${c.active?'Active':'Inactive'}</span></label></td>
+        <td><label class="tog" title="Applies for NHS jobs: shown first on the NHS jobs page, and missing NHS answers are flagged on the Overview"><input type="checkbox" ${c.nhs?'checked':''} onchange="setNHS('${c.id}', this.checked)"> <span>${c.nhs?'NHS':'No'}</span></label>
+          ${c.nhs && c.nhsMissing && c.nhsMissing.length ? `<div class="small" style="color:var(--amber);margin-top:2px" title="Missing: ${esc(c.nhsMissing.join(', '))}">${c.nhsMissing.length} NHS answer${c.nhsMissing.length > 1 ? 's' : ''} missing</div>` : ''}</td>
         <td style="text-align:right"><div class="acts" style="justify-content:flex-end">
+          ${c.nhs ? `<button class="btn ghost tiny" onclick="setFindJobsCandidate('${c.id}');go('nhs')">NHS jobs</button>` : ''}
           <button class="btn ghost tiny" onclick="editCandidate('${c.id}')">Details</button>
           <button class="btn ghost tiny" onclick="setFindJobsCandidate('${c.id}');go('prospects')">Find jobs</button>
           <button class="btn ghost tiny" onclick="go('applications',{appCand:'${c.id}',appTab:'all'})">Applications</button>
           <button class="linkbtn" style="color:var(--red);margin-left:4px" onclick="delCandidate('${c.id}')">Delete</button></div></td>
       </tr>`;
-    }).join('') : `<tr><td colspan="6">${emptyState('No candidates match', '')}</td></tr>`) +
+    }).join('') : `<tr><td colspan="7">${emptyState('No candidates match', '')}</td></tr>`) +
     '</table></div></div>';
 };
 
@@ -1742,6 +1778,7 @@ const FOUND_STATUSES = ['Found', 'Found - Manual Review']; // what the bulk Queu
 
 function setFindJobsCandidate(candId){
   F.pCand = candId;
+  NHS.picked = true; // chosen by hand: the NHS jobs page keeps it
   if(candId) saveFindJobsCandidate(candId);
   setFilter('prosStatus', F.prosStatus || '');
 }
@@ -1990,6 +2027,14 @@ function prospectAction(id, status){
 
 function setActive(id, active){
   rpc('dashSetCandidateActive', id, active).then(() => { toast(active ? 'Activated' : 'Deactivated'); load(); }).catch(fail);
+}
+
+function setNHS(id, on){
+  const c = D.candidates.find(x => x.id === id);
+  if(c) { c.nhs = on; render(); }
+  delete NHS.setup[id];
+  rpc('dashSetCandidateNHS', id, on).then(() => { toast(on ? 'Marked as an NHS candidate' : 'No longer an NHS candidate'); load(true); })
+    .catch(e => { if(c) { c.nhs = !on; render(); } fail(e); });
 }
 
 function setTarget(id, val){

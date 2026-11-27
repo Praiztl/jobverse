@@ -69,6 +69,7 @@ function createJobverseForm() {
 
   setConfig_('FORM_ID', form.getId());
   logActivity_('system', 'form_created', 'form', form.getId(), form.getEditUrl());
+  addNHSQuestionsToIntakeForm(); // NHSIntake.gs: the NHS page, at the end
 
   var msg = 'Form created. Edit: ' + form.getEditUrl() + ' | Live: ' + form.getPublishedUrl() +
     ' | Form ID saved to Config > FORM_ID. ' +
