@@ -186,3 +186,18 @@ function dashClearNHSSearch(key, candidateId) {
   }
   return true;
 }
+
+/**
+ * Read-only check that this deployment can reach NHS Jobs: one search, nothing saved.
+ * req: { keywords, locations, bands, ... } as on the NHS jobs page.
+ */
+function apiPreviewNHSJobs_(req) {
+  var c = nhsCleanCriteria_(req);
+  if (!c.keywords.length) throw new Error('Give a role to search for');
+  var started = Date.now();
+  var jobs = sourceNHSJobs_(c.keywords[0], c.locations[0] || '', 10,
+    { distance: c.distance, band: c.bands[0] || '', contract: c.contract, pattern: c.pattern, maxPages: 1 });
+  var kept = jobs.filter(function (j) { return c.loose || nhsTitleMatches_(j.title, c.keywords); });
+  return { ms: Date.now() - started, found: jobs.length, kept: kept.length,
+           jobs: kept.slice(0, 5).map(function (j) { return { title: j.title, employer: j.company, band: j.nhs.band, salary: j.nhs.salary, closing: j.nhs.closing, place: j.nhs.location }; }) };
+}

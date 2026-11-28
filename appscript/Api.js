@@ -94,7 +94,8 @@ function doPost(e) {
       listApplicationsByStatus: apiListApplicationsByStatus_,
       whoAmI: apiWhoAmI_,
       queueSummary: apiQueueSummary_,
-      takeOverQueue: apiTakeOverQueue_
+      takeOverQueue: apiTakeOverQueue_,
+      previewNHSJobs: apiPreviewNHSJobs_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
     out = { ok: true, data: handlers[req.action](req) };
