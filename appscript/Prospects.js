@@ -48,14 +48,12 @@ var SEARCH_RUNNING_SECONDS_ = 360; // Apps Script stops any run at 6 minutes, so
 function findProspectsForCandidate_(candidateId) {
   return withCandidateSearch_(candidateId, function () {
     var r = searchProspects_(candidateId);
-    // The candidate's saved NHS search (NHSJobs.gs) runs with the general one
+    // The candidate's saved NHS search (NHSJobs.gs) goes on the list for the extension to run:
+    // NHS Jobs turns Google's servers away, so this script can't search it itself
     var cand = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'NHSSearch']);
     if (cand && cand.NHSSearch) {
-      try {
-        var n = searchNHSJobs_(candidateId, null);
-        r.found += n.found; r.added += n.added; r.nhsAdded = n.added;
-        r.errors = r.errors.concat(n.errors);
-      } catch (e) { r.errors.push('NHS Jobs saved search: ' + e.message); }
+      try { r.nhsQueued = requestNHSSearch_(candidateId, null, 'daily').id; }
+      catch (e) { r.errors.push('NHS Jobs saved search: ' + e.message); }
     }
     return r;
   });

@@ -89,35 +89,124 @@ function nhsSearchCriteria_(cand, given) {
   return c;
 }
 
-/** Runs one NHS Jobs search for the candidate and adds the new, still-open vacancies to Prospects. */
-function searchNHSJobs_(candidateId, given) {
-  var cand = findRow_('Candidates', 'CandidateID', candidateId);
-  if (!cand) throw new Error('Candidate not found: ' + candidateId);
-  var c = nhsSearchCriteria_(cand, given);
-  if (!c.keywords.length) throw new Error('Give at least one role to search NHS Jobs for, or add preferred roles to the candidate.');
+/*
+ * WHY THE EXTENSION RUNS THE SEARCH: NHS Jobs' feed answers 403 to Google's servers (it turns
+ * them away by network address), so Apps Script can't search it. A search is put on a short
+ * list here; the Chrome extension (background.js runNHSSearches) takes it within a minute, asks
+ * NHS Jobs from the staff member's own connection, and sends the vacancies back to be filtered
+ * and saved here. Kept in a script property: a handful of entries, newest last.
+ */
+var NHS_SEARCH_QUEUE_KEY_ = 'NHS_SEARCH_QUEUE';
+var NHS_SEARCH_CLAIM_MS_ = 10 * 60000;  // a Chrome that took a search and went quiet: another may take it
+var NHS_SEARCH_KEEP_DONE_ = 20;
 
-  var perSearch = parseInt(getConfig_('NHS_RESULTS_PER_SEARCH') || '20', 10) || 20;
+function nhsQueue_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(NHS_SEARCH_QUEUE_KEY_) || '[]'); }
+  catch (e) { return []; }
+}
+function saveNHSQueue_(q) {
+  // Every search still to run, and the most recent finished ones (the Console reads their results)
+  var open = q.filter(function (e) { return e.status !== 'done'; });
+  var done = q.filter(function (e) { return e.status === 'done'; }).slice(-NHS_SEARCH_KEEP_DONE_);
+  PropertiesService.getScriptProperties().setProperty(NHS_SEARCH_QUEUE_KEY_, JSON.stringify(open.concat(done)));
+}
+function withNHSQueue_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { var q = nhsQueue_(); var out = fn(q); saveNHSQueue_(q); return out; } finally { lock.releaseLock(); }
+}
+
+/**
+ * Puts a search on the list. criteria = the search to run, or null for the candidate's saved one.
+ * The same search already waiting for the candidate is reused, not added twice.
+ */
+function requestNHSSearch_(candidateId, criteria, by) {
+  return withNHSQueue_(function (q) {
+    var key = JSON.stringify(criteria || null);
+    var same = q.filter(function (e) { return e.cand === candidateId && e.status !== 'done' && JSON.stringify(e.criteria || null) === key; })[0];
+    if (same) return same;
+    var entry = { id: newId_('NHSQ'), cand: candidateId, criteria: criteria || null, by: by || '', at: Date.now(), status: 'waiting' };
+    q.push(entry);
+    return entry;
+  });
+}
+
+/** The feed searches one NHS search is made of: each role x place x band, at most NHS_SEARCH_MAX_FEEDS_ / 2 of them. */
+function nhsSearchPlan_(c) {
   var bands = c.bands.length ? c.bands : [''];
   var locations = c.locations.length ? c.locations : [''];
-  var today = Utilities.formatDate(new Date(), 'Europe/London', 'yyyy-MM-dd');
-  var results = [], errors = [], feeds = 0, stoppedEarly = false;
-
+  var plan = [], max = NHS_SEARCH_MAX_FEEDS_ / 2, wanted = 0;
   c.keywords.forEach(function (what) {
     locations.forEach(function (where) {
       bands.forEach(function (band) {
-        if (feeds >= NHS_SEARCH_MAX_FEEDS_) { stoppedEarly = true; return; }
-        feeds += 2; // up to two feed pages each
-        try {
-          results = results.concat(sourceNHSJobs_(what, where, perSearch,
-            { distance: c.distance, band: band, contract: c.contract, pattern: c.pattern, maxPages: 2 }));
-        } catch (e) {
-          errors.push('NHS Jobs (' + [what, where, nhsBandLabel_(band)].filter(Boolean).join(', ') + '): ' + e.message);
-        }
+        wanted++;
+        if (plan.length < max) plan.push({ keyword: what, location: where, band: band, distance: where ? c.distance : '', contract: c.contract, pattern: c.pattern });
       });
     });
   });
-  if (stoppedEarly) errors.push('Only the first ' + NHS_SEARCH_MAX_FEEDS_ / 2 + ' role/place/band combinations were searched - pick fewer to cover them all.');
+  return { plan: plan, stoppedEarly: wanted > plan.length, wanted: wanted };
+}
 
+/**
+ * Extension: the next NHS search to run, claimed for this Chrome. { request: { id, candidateId, plan,
+ * perSearch } } or { request: null }.
+ */
+function apiNextNHSSearch_(req) {
+  var claimed = withNHSQueue_(function (q) {
+    var now = Date.now();
+    var e = q.filter(function (x) { return x.status === 'waiting' || (x.status === 'running' && now - (x.claimedAt || 0) > NHS_SEARCH_CLAIM_MS_); })[0];
+    if (!e) return null;
+    e.status = 'running'; e.claimedBy = String(req.deviceId || ''); e.claimedAt = now;
+    return JSON.parse(JSON.stringify(e));
+  });
+  if (!claimed) return { request: null };
+  var cand = findRow_('Candidates', 'CandidateID', claimed.cand);
+  var c = cand ? nhsSearchCriteria_(cand, claimed.criteria) : null;
+  if (!c || !c.keywords.length) {
+    finishNHSSearch_(claimed.id, { found: 0, added: 0, errors: [cand ? 'No role to search for: give one, or add preferred roles to the candidate.' : 'Candidate not found'] });
+    return { request: null, skipped: claimed.id };
+  }
+  var p = nhsSearchPlan_(c);
+  return { request: { id: claimed.id, candidateId: claimed.cand, plan: p.plan, stoppedEarly: p.stoppedEarly,
+    perSearch: parseInt(getConfig_('NHS_RESULTS_PER_SEARCH') || '20', 10) || 20 } };
+}
+
+/**
+ * Extension: the vacancies NHS Jobs returned for a search it ran. req: { id, jobs: [{ title, employer,
+ * url, ref, salary, closeDate, type, locations: [], band }], errors: [] }. Filtered and saved here.
+ */
+function apiSaveNHSSearchResults_(req) {
+  var e = nhsQueue_().filter(function (x) { return x.id === req.id; })[0];
+  if (!e) throw new Error('No NHS search ' + req.id);
+  if (e.status === 'done') return e.result; // sent twice: the first one counted
+  var cand = findRow_('Candidates', 'CandidateID', e.cand);
+  if (!cand) throw new Error('Candidate not found');
+  var c = nhsSearchCriteria_(cand, e.criteria);
+  var errors = (req.errors || []).map(String).slice(0, 20);
+  if (req.stoppedEarly) errors.push('Only the first ' + NHS_SEARCH_MAX_FEEDS_ / 2 + ' role/place/band combinations were searched - pick fewer to cover them all.');
+  var jobs = (req.jobs || []).slice(0, 1000).map(function (j) {
+    return { source: 'NHS Jobs', company: String(j.employer || ''), title: String(j.title || ''),
+             url: String(j.url || '').replace('://beta.jobs.nhs.uk/', '://www.jobs.nhs.uk/'),
+             nhs: { ref: String(j.ref || ''), band: j.band ? nhsBandLabel_(j.band) : '', salary: String(j.salary || ''),
+                    closing: String(j.closeDate || ''), contract: String(j.type || ''),
+                    location: (j.locations || []).map(String).join('; ') } };
+  });
+  var result = withCandidateSearch_(e.cand, function () { return ingestNHSJobs_(e.cand, c, jobs, errors); });
+  if (result.busy) throw new Error('Another search for this candidate is running - try again shortly');
+  delete result.criteria;
+  finishNHSSearch_(e.id, result);
+  return result;
+}
+
+function finishNHSSearch_(id, result) {
+  withNHSQueue_(function (q) {
+    q.forEach(function (x) { if (x.id === id) { x.status = 'done'; x.doneAt = Date.now(); x.result = result; } });
+  });
+}
+
+/** Keeps the vacancies that are still open, on topic and new for the candidate, and adds them to Prospects. */
+function ingestNHSJobs_(candidateId, c, results, errors) {
+  var today = Utilities.formatDate(new Date(), 'Europe/London', 'yyyy-MM-dd');
   var seen = seenJobsFor_(candidateId);
   var added = 0, closed = 0, offTopic = 0;
   results.forEach(function (job) {
@@ -128,11 +217,33 @@ function searchNHSJobs_(candidateId, given) {
     appendProspect_(candidateId, job);
     added++;
   });
-
   if (errors.length) logActivity_('system', 'prospect_source_error', 'candidate', candidateId, errors.join(' | '));
   logActivity_('system', 'nhs_jobs_found', 'candidate', candidateId, added + ' new NHS jobs (' + c.keywords.join('/') +
     (c.locations.length ? ' in ' + c.locations.join('/') : '') + (c.bands.length ? ', ' + c.bands.map(nhsBandLabel_).join('/') : '') + ')');
   return { found: results.length, added: added, closedSkipped: closed, offTopic: offTopic, errors: errors, criteria: c };
+}
+
+/**
+ * Searches NHS Jobs from this script itself. Not used for real searches - NHS Jobs turns Google's
+ * servers away (see above) - but kept for tests run from a normal connection.
+ */
+function searchNHSJobs_(candidateId, given) {
+  var cand = findRow_('Candidates', 'CandidateID', candidateId);
+  if (!cand) throw new Error('Candidate not found: ' + candidateId);
+  var c = nhsSearchCriteria_(cand, given);
+  if (!c.keywords.length) throw new Error('Give at least one role to search NHS Jobs for, or add preferred roles to the candidate.');
+  var perSearch = parseInt(getConfig_('NHS_RESULTS_PER_SEARCH') || '20', 10) || 20;
+  var p = nhsSearchPlan_(c), results = [], errors = [];
+  p.plan.forEach(function (s) {
+    try {
+      results = results.concat(sourceNHSJobs_(s.keyword, s.location, perSearch,
+        { distance: s.distance, band: s.band, contract: s.contract, pattern: s.pattern, maxPages: 2 }));
+    } catch (e) {
+      errors.push('NHS Jobs (' + [s.keyword, s.location, nhsBandLabel_(s.band)].filter(Boolean).join(', ') + '): ' + e.message);
+    }
+  });
+  if (p.stoppedEarly) errors.push('Only the first ' + NHS_SEARCH_MAX_FEEDS_ / 2 + ' role/place/band combinations were searched - pick fewer to cover them all.');
+  return ingestNHSJobs_(candidateId, c, results, errors);
 }
 
 /* ------------------------------------ Console ------------------------------------ */
@@ -160,7 +271,10 @@ function dashNHSSetup(key, candidateId) {
   };
 }
 
-/** Searches NHS Jobs now; with save, the search becomes the candidate's own and runs every morning too. */
+/**
+ * Puts an NHS Jobs search on the list for the extension to run (see above); with save, the search
+ * becomes the candidate's own and runs every morning too. The Console follows it with dashNHSSearchStatus.
+ */
 function dashFindNHSJobs(key, candidateId, criteria, save) {
   requireDashAccess_(key, 'work');
   var clean = nhsCleanCriteria_(criteria);
@@ -172,7 +286,16 @@ function dashFindNHSJobs(key, candidateId, criteria, save) {
     updateRow_('Candidates', cand._row, { NHSSearch: JSON.stringify(clean), NHSCandidate: 'Yes' });
     logActivity_(dashActor_(), 'nhs_search_saved', 'candidate', candidateId, JSON.stringify(clean).slice(0, 300));
   }
-  return withCandidateSearch_(candidateId, function () { return searchNHSJobs_(candidateId, clean); });
+  var e = requestNHSSearch_(candidateId, clean, dashActor_());
+  return { queued: true, id: e.id, extensionSeen: Number(PropertiesService.getScriptProperties().getProperty(AGENT_SEEN_PREFIX_ + 'extension') || 0) };
+}
+
+/** Where a search sent from the NHS jobs page has got to: waiting, running (a Chrome has it) or done, with its result. */
+function dashNHSSearchStatus(key, id) {
+  requireDashAccess_(key);
+  var e = nhsQueue_().filter(function (x) { return x.id === id; })[0];
+  if (!e) return { status: 'gone' };
+  return { status: e.status, result: e.result || null, at: e.at, claimedAt: e.claimedAt || 0 };
 }
 
 /** Stops the candidate's daily NHS search. Jobs already found stay. */

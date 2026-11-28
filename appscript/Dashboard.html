@@ -1195,6 +1195,7 @@ function nhsSearchHtml(cand, setup){
   const set = (k, val) => `F.nhsForm.${k}=${val}`;
   return `<div class="card">
     <h2 style="margin-bottom:10px">Search NHS Jobs${setup.saved ? ' <span class="chip c-sub" style="vertical-align:middle">saved - runs every morning</span>' : ''}</h2>
+    <div class="mut small" style="margin:-4px 0 10px">NHS Jobs only answers ordinary computers, so the search is run by Chrome with the Jobverse extension - results arrive here within a minute or two.</div>
     <div class="toolbar" style="margin-bottom:8px">
       <div class="grow"><label for="nKw">Roles</label><input id="nKw" value="${esc(v.keywords)}" placeholder="e.g. staff nurse, ward manager" oninput="${set('keywords', 'this.value')}"></div>
       <div class="grow"><label for="nLoc">Places</label><input id="nLoc" value="${esc(v.locations)}" placeholder="e.g. Leeds, Manchester (blank = all of the UK)" oninput="${set('locations', 'this.value')}"></div>
@@ -1214,27 +1215,60 @@ function nhsSearchHtml(cand, setup){
     <div class="acts">
       <button class="btn primary" onclick="findNHSJobs()">Search NHS Jobs</button>
       ${setup.saved ? `<button class="btn ghost tiny" onclick="clearNHSSearch()">Stop the daily NHS search</button>` : ''}
-      <span class="mut" id="nhsMsg">${v.keywords ? '' : 'Add a role to search for (the candidate has no preferred roles).'}</span>
+      <span class="mut" id="nhsMsg">${NHS.msg && NHS.msg.cand === cand && NHS.msg.text ? esc(NHS.msg.text) : v.keywords ? '' : 'Add a role to search for (the candidate has no preferred roles).'}</span>
     </div>
   </div>`;
 }
 
+/**
+ * NHS Jobs turns away Google's servers, so a search is handed to the Chrome extension: it goes on a
+ * list, a Chrome takes it within a minute or so, and the jobs appear here when it's done. This
+ * follows it until then (NHS.search), and says so if no Chrome picks it up.
+ */
 function findNHSJobs(){
   const cand = F.pCand, v = F.nhsForm;
   if(!cand || !v) return;
   if(!String(v.keywords || '').trim()) { toast('Add at least one role to search for'); return; }
+  if(NHS.search && NHS.search.cand === cand && !NHS.search.done) { toast('A search for this candidate is already on its way'); return; }
   const criteria = { keywords: v.keywords, locations: v.locations, distance: v.distance, bands: v.bands, contract: v.contract, pattern: v.pattern, loose: !!v.loose };
-  const combos = Math.max(1, v.keywords.split(',').filter(x => x.trim()).length) * Math.max(1, String(v.locations || '').split(',').filter(x => x.trim()).length) * Math.max(1, v.bands.length);
-  document.getElementById('nhsMsg').textContent = `Searching NHS Jobs (${combos} search${combos > 1 ? 'es' : ''})…`;
+  nhsSearchMsg(cand, 'Sending the search to the Jobverse extension…');
   rpc('dashFindNHSJobs', cand, criteria, !!v.save)
     .then(r => {
-      if(r.busy) { toast('A search for this candidate is already running - its results will appear here'); return; }
       delete NHS.setup[cand]; // saved or not, show what is now on record
-      toast(`Found ${r.found} NHS jobs, ${r.added} new` + (r.offTopic ? `, ${r.offTopic} off-topic left out` : '') + (r.closedSkipped ? `, ${r.closedSkipped} already closed left out` : ''));
-      if(r.errors && r.errors.length) toast(r.errors[0], true);
-      load();
+      NHS.search = { cand, id: r.id, sent: Date.now(), done: false };
+      nhsSearchMsg(cand, 'Waiting for a Chrome with the Jobverse extension to run it (usually within a minute)…');
+      setTimeout(followNHSSearch, 6000);
     })
-    .catch(e => { document.getElementById('nhsMsg').textContent = ''; fail(e); });
+    .catch(e => { nhsSearchMsg(cand, ''); fail(e); });
+}
+
+function followNHSSearch(){
+  const s = NHS.search;
+  if(!s || s.done) return;
+  rpc('dashNHSSearchStatus', s.id).then(r => {
+    if(r.status === 'done') {
+      s.done = true;
+      const x = r.result || {};
+      nhsSearchMsg(s.cand, `Done: ${x.found || 0} found on NHS Jobs, ${x.added || 0} new` + (x.offTopic ? `, ${x.offTopic} off-topic left out` : '') + (x.closedSkipped ? `, ${x.closedSkipped} already closed` : '') + '.');
+      toast(`NHS search done for ${candName(s.cand)}: ${x.added || 0} new job${x.added === 1 ? '' : 's'}`);
+      if(x.errors && x.errors.length) toast(x.errors[0], true);
+      load();
+      return;
+    }
+    if(r.status === 'gone') { s.done = true; nhsSearchMsg(s.cand, ''); return; }
+    const waited = Date.now() - s.sent;
+    nhsSearchMsg(s.cand, r.status === 'running' ? 'A Chrome is searching NHS Jobs now…'
+      : waited > 3 * MIN ? 'No Chrome has picked this up yet. Open Chrome on a computer with the Jobverse extension signed in - it runs as soon as one does.'
+      : 'Waiting for a Chrome with the Jobverse extension to run it (usually within a minute)…');
+    setTimeout(followNHSSearch, 8000);
+  }).catch(() => setTimeout(followNHSSearch, 15000));
+}
+
+/** The line under the Search button: kept across redraws, for the candidate it belongs to. */
+function nhsSearchMsg(cand, text){
+  NHS.msg = { cand, text };
+  const el = document.getElementById('nhsMsg');
+  if(el && F.pCand === cand) el.textContent = text;
 }
 
 async function clearNHSSearch(){
