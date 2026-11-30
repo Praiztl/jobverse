@@ -77,44 +77,54 @@ function searchProspects_(candidateId) {
   var cand = findRow_('Candidates', 'CandidateID', candidateId);
   if (!cand) throw new Error('Candidate not found: ' + candidateId);
 
-  var what = (cand.PreferredRoles || '').split(',')[0].trim() || 'software engineer';
+  // Search all preferred roles (up to 3), not just the first one.
+  var roles = (cand.PreferredRoles || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  if (!roles.length) roles = ['software engineer'];
+  roles = roles.slice(0, 3);
+
+  // Add "remote" to the query when the candidate only wants remote work, so keyword-match sources
+  // (Adzuna, Reed, JSearch) surface more remote listings without needing a location.
+  var wantsRemote = /^remote$/i.test(String(cand.WorkModel || '').trim());
+  if (wantsRemote) roles = roles.map(function (r) { return r + ' remote'; });
+
   var resultsWanted = parseInt(getConfig_('ADZUNA_RESULTS_PER_CANDIDATE') || '15', 10);
 
   var enabledSources = (getConfig_('PROSPECT_SOURCES') || 'adzuna,reed,jsearch,nhs,workable,myjobmag')
     .split(',').map(function (s) { return s.trim().toLowerCase(); });
 
-  // CHANGED: search every preferred location the candidate listed, not just the first.
-  // Was: var where = (cand.PreferredLocations || '').split(',')[0].trim();
   var locations = (cand.PreferredLocations || '')
     .split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-  if (!locations.length) locations = ['']; // preserve old "no location filter" behaviour
+  if (!locations.length) locations = [''];
 
   var allResults = [];
   var sourceErrors = [];
 
-  var run = function (src, where) {
+  var run = function (src, what, where) {
     try { allResults = allResults.concat(src[1](what, where, resultsWanted)); }
-    catch (e) { sourceErrors.push(src[0] + (where ? ' (' + where + ')' : '') + ': ' + e.message); }
+    catch (e) { sourceErrors.push(src[0] + ' (' + what + (where ? ', ' + where : '') + '): ' + e.message); }
   };
-  enabledSources.forEach(function (key) {
-    if (PROSPECT_SOURCES_[key]) locations.forEach(function (where) { run(PROSPECT_SOURCES_[key], where); });
-    else if (PROSPECT_SOURCES_ONCE_[key]) run(PROSPECT_SOURCES_ONCE_[key], '');
-    else if (key) sourceErrors.push('Unknown source "' + key + '" in PROSPECT_SOURCES');
+  // Loop over every role × location combination, then sources searched once per run.
+  roles.forEach(function (what) {
+    enabledSources.forEach(function (key) {
+      if (PROSPECT_SOURCES_[key]) locations.forEach(function (where) { run(PROSPECT_SOURCES_[key], what, where); });
+      else if (PROSPECT_SOURCES_ONCE_[key]) run(PROSPECT_SOURCES_ONCE_[key], what, '');
+      else if (key) sourceErrors.push('Unknown source "' + key + '" in PROSPECT_SOURCES');
+    });
   });
-
-  // --- unchanged from the original file below this line ---
 
   var seenJobs = seenJobsFor_(candidateId), markSeen = seenJobs.mark, isSeen = seenJobs.has;
 
   var added = 0;
   var adzunaDropped = 0;
-  var companyCache = {}; // reused across resolver calls this run
-  // Adzuna goes last: when a job also came from another source, that source's working link is the one kept
+  var aiFiltered = 0;
+  var companyCache = {};
   var isAdzunaJob = function (job) { return isAdzunaLink_(job.url); };
+  // Adzuna goes last: when a job also came from another source, that source's working link is kept
   var ordered = allResults.filter(function (job) { return !isAdzunaJob(job); }).concat(allResults.filter(isAdzunaJob));
+
+  // Resolve Adzuna links and deduplicate before the AI filter so it sees clean candidates.
+  var candidates = [];
   ordered.forEach(function (job) {
-    // Adzuna's own links can't be applied through: its site turns away connections from some
-    // countries. Only keep the job if it leads to the employer's own application page.
     if (isAdzunaJob(job)) {
       if (isSeen(job.url, job.company, job.title)) return;
       var resolved = resolveToATS_(job.company, job.title, companyCache);
@@ -124,7 +134,25 @@ function searchProspects_(candidateId) {
     }
     if (!job.url || isSeen(job.url, job.company, job.title)) return;
     markSeen(job.url, job.company, job.title);
+    candidates.push(job);
+  });
 
+  // AI relevance filter: one batch call scores every candidate job title against the
+  // candidate's profile. Jobs scoring below the threshold (default 5/10) are dropped.
+  // Disabled by setting PROSPECT_AI_FILTER=false in Config.
+  var aiFilterEnabled = getConfig_('PROSPECT_AI_FILTER');
+  if (aiFilterEnabled !== 'false' && aiFilterEnabled !== '0' && candidates.length && cand.AIProfileJSON) {
+    try {
+      var before = candidates.length;
+      candidates = aiFilterProspects_(candidates, cand);
+      aiFiltered = before - candidates.length;
+    } catch (e) {
+      logActivity_('system', 'prospect_ai_filter_error', 'candidate', candidateId, e.message);
+      // Fail open: if the AI filter errors, keep all candidates
+    }
+  }
+
+  candidates.forEach(function (job) {
     appendProspect_(candidateId, job);
     added++;
   });
@@ -132,9 +160,54 @@ function searchProspects_(candidateId) {
   if (sourceErrors.length) {
     logActivity_('system', 'prospect_source_error', 'candidate', candidateId, sourceErrors.join(' | '));
   }
-  logActivity_('system', 'prospects_found', 'candidate', candidateId, added + ' new prospects from ' + enabledSources.join('/') +
-    (adzunaDropped ? ' (' + adzunaDropped + ' Adzuna jobs left out: no employer application page found)' : ''));
-  return { found: allResults.length, added: added, adzunaDropped: adzunaDropped, errors: sourceErrors };
+  logActivity_('system', 'prospects_found', 'candidate', candidateId,
+    added + ' new prospects from ' + enabledSources.join('/') +
+    (adzunaDropped ? ' (' + adzunaDropped + ' Adzuna jobs left out: no employer application page found)' : '') +
+    (aiFiltered ? ' (' + aiFiltered + ' filtered out as poor matches)' : ''));
+  return { found: allResults.length, added: added, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
+}
+
+/**
+ * One AI batch call that scores each job title + company against the candidate's profile.
+ * Returns only jobs that score >= the threshold (default 5). One call for all jobs,
+ * never one per job, so cost and latency stay low.
+ */
+function aiFilterProspects_(jobs, cand) {
+  var profile;
+  try { profile = JSON.parse(cand.AIProfileJSON); } catch (e) { return jobs; }
+
+  var threshold = parseInt(getConfig_('PROSPECT_AI_THRESHOLD') || '5', 10);
+
+  var brief = [
+    'Target roles: ' + (cand.PreferredRoles || ''),
+    'Preferred industries: ' + (cand.PreferredIndustries || ''),
+    'Work model: ' + (cand.WorkModel || ''),
+    'Employment type: ' + (cand.EmploymentType || ''),
+    'Min salary: ' + (cand.MinSalary || ''),
+    'Experience level: ' + (profile.experience_level || profile.seniority || ''),
+    'Key skills: ' + ((profile.skills || profile.technical_skills || []).slice(0, 15).join(', ')),
+    'Summary: ' + String(profile.summary || profile.professional_summary || '').slice(0, 400)
+  ].filter(function (l) { return l.split(': ')[1]; }).join('\n');
+
+  var list = jobs.map(function (j, i) { return (i + 1) + '. ' + j.title + ' — ' + (j.company || 'Unknown'); }).join('\n');
+
+  var result = callClaudeJSON_(
+    'You score job listings for fit against a candidate profile. Be strict but fair. ' +
+    'Respond only with valid JSON.',
+    'CANDIDATE PROFILE:\n' + brief +
+    '\n\nJOBS TO SCORE:\n' + list +
+    '\n\nReturn {"scores":[n,...]} with one integer 1-10 per job in the same order. ' +
+    '10 = strong match, 1 = completely wrong field. Score below ' + threshold + ' if the ' +
+    'job title is in a clearly different profession, requires skills the candidate lacks, ' +
+    'or is a seniority level far above/below their experience.',
+    Math.min(200 + jobs.length * 8, 1000)
+  );
+
+  var scores = result && Array.isArray(result.scores) ? result.scores : [];
+  return jobs.filter(function (j, i) {
+    // Keep when no score returned (fail open) or score meets threshold
+    return scores[i] === undefined || scores[i] === null || Number(scores[i]) >= threshold;
+  });
 }
 var SEARCH_CURSOR_KEY_ = 'PROSPECT_SEARCH_NEXT';
 var SEARCH_BATCH_MS_ = 4 * 60 * 1000;        // start no new candidate after this: Apps Script stops a run at 6 minutes
