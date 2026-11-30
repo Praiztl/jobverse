@@ -94,15 +94,29 @@ var CALLER_ = null, CALLER_EXT_ = '';
 
 // The extension version in the repo's main branch. Bump with manifest.json, so the console can tell
 // people whose Chrome runs an older copy to update it.
-var CURRENT_EXTENSION_VERSION_ = '1.3.24';
+var CURRENT_EXTENSION_VERSION_ = '1.3.32';
 
 function setCaller_(userKey, ext) {
   CALLER_ = null;
   CALLER_EXT_ = String(ext || '').slice(0, 20);
   if (!userKey) return;
   CALLER_ = dashUser_(userKey);
-  if (!CALLER_) throw new Error('The sign-in link saved in the Jobverse extension no longer works. ' +
+  if (!CALLER_) {
+    // Activity log entry (once an hour per key) so an admin can see which stale key a Chrome is sending:
+    // a replaced link, a disabled person, or never one of ours. Only a short prefix of the key's hash.
+    try {
+      var hash = hashKey_(userKey), cache = CacheService.getScriptCache(), ck = 'badKey:' + hash.slice(0, 16);
+      if (!cache.get(ck)) {
+        cache.put(ck, '1', 3600);
+        var disabled = usersCached_().filter(function (u) { return u.keyHash === hash; })[0];
+        logActivity_('system', 'extension_key_rejected', 'user', disabled ? disabled.id : '',
+          (disabled ? 'Disabled user ' + disabled.name : 'Key matches nobody (replaced or never issued)') +
+          '; key hash ' + hash.slice(0, 8) + '; extension v' + (CALLER_EXT_ || '?'));
+      }
+    } catch (ignored) {}
+    throw new Error('The sign-in link saved in the Jobverse extension no longer works. ' +
     'Paste your current console link into the extension\'s Connection settings (ask an admin for a new one).');
+  }
 }
 
 function callerId_() { return CALLER_ ? CALLER_.id : ''; }
