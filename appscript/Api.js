@@ -1599,6 +1599,21 @@ function dashMarkAccountCreated(key, accountId, password) {
 }
 
 /**
+ * Permanently remove a site account: deletes the row from PlatformAccounts
+ * and wipes the saved password from Script Properties. Admins only.
+ * The candidate will sign up fresh on their next application to this site.
+ */
+function dashDeleteAccount(key, accountId) {
+  requireDashAccess_(key, 'admin');
+  var acct = findRow_('PlatformAccounts', 'AccountID', accountId);
+  if (!acct) throw new Error('Account not found');
+  PropertiesService.getScriptProperties().deleteProperty(ACCOUNT_PW_PREFIX_ + accountId);
+  deleteRowsWhere_('PlatformAccounts', 'AccountID', accountId);
+  logActivity_(dashActor_(), 'platform_account_deleted', 'candidate', acct.CandidateID, acct.ATSDomain);
+  return { deleted: true };
+}
+
+/**
  * Approve & submit / Don't submit from the Applications page, for an
  * application that is 'Awaiting Review'. Decides every Submission review still
  * waiting for it (the extension tab holding the form polls one of them), and on
