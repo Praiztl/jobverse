@@ -356,6 +356,7 @@ function apiAnswerField_(req) {
   }
 
   var today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  var exampleStartDate_ = Utilities.formatDate(new Date(Date.now() + 30*24*60*60*1000), Session.getScriptTimeZone(), 'd MMMM yyyy');
 
   if (fieldInfo.options && fieldInfo.options.length > 0) {
     prompt += ' This is a dropdown/radio/checkbox field with specific options.';
@@ -384,10 +385,12 @@ function apiAnswerField_(req) {
     'Questions about the application itself have safe answers: "how did you hear about us" is a job board or "Other". ' +
     'Expected salary comes from minSalary, always with its currency (e.g. "GBP 55,000"). minSalary is often in the candidate\'s home ' +
     'currency or has no currency at all ("1.5m"): when its currency is missing, or differs from the currency of the job\'s country, ' +
-    'do not put that number on the form - answer "Negotiable" in a text box, or the closest "open/negotiable" option; never convert it yourself. ' +
+    'do not put that number on the form. If the field label asks for a specific currency figure or amount ' +
+    '(e.g. mentions "currency", "yearly", "monthly", "per year", "per month", "amount", or names a currency like "GBP"), ' +
+    'use "human" action so a person can enter a concrete figure; otherwise answer "Negotiable" in a text box, or the closest "open/negotiable" option; never convert it yourself. ' +
     'Never invent a fact. If the field is optional and the data has no answer, use "skip". ' +
     'A text box asking about notice period or availability is answered in words from noticePeriod (e.g. "1 month"); when it also ' +
-    'asks for a start date, add the date that notice period gives from today (' + today + '), e.g. "1 month - available from 18 December 2026". ' +
+    'asks for a start date, add the date that notice period gives from today (' + today + '), e.g. "1 month - available from ' + exampleStartDate_ + '". ' +
     'A bare date is only right for a DATE field. ' +
     'Education questions are about the degree in the candidate profile: "school"/"university" is the institution\'s name alone ' +
     '(e.g. "Obafemi Awolowo University", no city or abbreviation), "degree" is its level (e.g. "Bachelor\'s Degree"), and ' +
