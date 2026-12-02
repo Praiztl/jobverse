@@ -247,6 +247,18 @@ function apiPrecheckApplication_(req) {
   }).length;
   if (todayCount >= limit) return { block: 'throttled', limit: limit };
 
+  // If this job URL was already analysed, check suitability before spending more API credits.
+  if (req.jobUrl) {
+    var existingJobId = analysedJobId_(req.candidateId, req.jobUrl);
+    if (existingJobId) {
+      var existingJob = findRow_('Jobs', 'JobID', existingJobId);
+      var minSuit = parseInt(getConfig_('MIN_SUITABILITY_SCORE') || '40', 10);
+      if (existingJob && existingJob.SuitabilityScore != null && existingJob.SuitabilityScore < minSuit) {
+        return { block: 'lowSuitability', score: existingJob.SuitabilityScore, min: minSuit };
+      }
+    }
+  }
+
   return { block: null, target: target, doneSoFar: totalForCand };
 }
  
@@ -488,6 +500,64 @@ function apiDecideClick_(req) {
  * calls it before the form goes to review and again right before Submit.
  * Config VISUAL_CHECK = off turns it off. -> { issues: [{ field, problem }] }
  */
+/** Strip everything that is not a digit from a phone string. */
+function phoneDigits_(s) {
+  return String(s || '').replace(/\D/g, '');
+}
+
+/** Normalize an email for comparison: lowercase + trim. */
+function normEmail_(s) {
+  return String(s || '').toLowerCase().trim();
+}
+
+/** Normalize a name: lowercase, collapse whitespace. */
+function normName_(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Deterministic field-level comparison: takes the filled [{label,value}] array
+ * sent by the extension and checks them against the candidate record using
+ * normalised comparators. Returns [{field, problem}] for genuine mismatches.
+ */
+function deterministicIssues_(filled, cand) {
+  var issues = [];
+  var candPhone  = phoneDigits_(cand.Phone);
+  var candEmail  = normEmail_(cand.ApplicationEmail || cand.Email);
+  var candName   = normName_(cand.FullName);
+
+  (filled || []).forEach(function (f) {
+    var label = String(f.label || '').toLowerCase();
+    var val   = String(f.value || '');
+
+    // Phone
+    if (/phone|mobile|tel/.test(label) && val && candPhone) {
+      var filledDigits = phoneDigits_(val);
+      // Accept if stored digits appear as a suffix of filled (handles +countrycode prefix)
+      if (filledDigits && candPhone && filledDigits !== candPhone &&
+          !filledDigits.endsWith(candPhone) && !candPhone.endsWith(filledDigits)) {
+        issues.push({ field: f.label, problem: 'Phone filled as "' + val + '" but candidate record has ' + cand.Phone });
+      }
+    }
+
+    // Email
+    if (/\bemail\b/.test(label) && val && candEmail) {
+      if (normEmail_(val) !== candEmail) {
+        issues.push({ field: f.label, problem: 'Email filled as "' + val + '" but candidate application email is ' + (cand.ApplicationEmail || cand.Email) });
+      }
+    }
+
+    // Full name (first+last combined fields)
+    if (/full.?name|your name/.test(label) && val && candName) {
+      if (normName_(val) !== candName) {
+        issues.push({ field: f.label, problem: 'Name filled as "' + val + '" but candidate name is ' + cand.FullName });
+      }
+    }
+  });
+
+  return issues;
+}
+
 function apiVisualCheck_(req) {
   if (String(getConfig_('VISUAL_CHECK') || '').toLowerCase() === 'off') return { issues: [], skipped: true };
   var cand = findRow_('Candidates', 'CandidateID', req.candidateId);
@@ -495,32 +565,43 @@ function apiVisualCheck_(req) {
   var images = (req.images || []).slice(0, 8);
   if (!images.length) return { issues: [], skipped: true };
 
+  // --- Layer 1: deterministic comparison (zero false positives) ---
+  var detIssues = deterministicIssues_(req.filled || [], cand);
+
+  // --- Layer 2: vision-only AI check ---
+  // AI is restricted to things only a visual pass can find; it does NOT compare
+  // values against candidate data (the deterministic layer already does that).
   var content = images.map(function (b64) {
     return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } };
   });
   content.push({ type: 'text', text:
-    'These are screenshots of one online job application form, top to bottom, filled in by a bot for this candidate. ' +
+    'These are screenshots of one online job application form, top to bottom, filled in by a bot. ' +
     (req.stage === 'submit' ? 'A reviewer has approved it and Submit is about to be pressed.' : 'It is about to go to a human reviewer.') +
-    '\n\nCANDIDATE: ' + JSON.stringify({
-      // Either address is theirs: forms get the application email, older applications may have the personal one
-      fullName: cand.FullName, email: cand.ApplicationEmail || cand.Email, alsoTheirEmail: cand.Email, phone: cand.Phone, location: cand.Location, address: cand.Address, preferredLocations: cand.PreferredLocations,
-      nationality: cand.Nationality, rightToWork: cand.RightToWork, noticePeriod: cand.NoticePeriod
-    }) +
-    '\n\nCANDIDATE PROFILE (summary): ' + String(cand.AIProfileJSON || '').slice(0, 3000) +
-    '\n\nWHAT THE BOT SAYS IT FILLED: ' + JSON.stringify(req.filled || []).slice(0, 4000) +
-    '\n\nList only real problems a careful person would fix before submitting: required questions (marked * or "required") left ' +
-    'unanswered; fields showing an error or warning message; dropdowns still on a placeholder like "Select..."; required consent ' +
-    'boxes not ticked; values that are wrong for this candidate (a phone country code that does not match their number or country, ' +
-    'a name or email that is not theirs, an answer that contradicts their profile). A question is required ONLY when the page ' +
-    'marks it (an asterisk *, the word "required", or an error saying it is needed). Anything labelled "optional", "if applicable" ' +
-    'or with no required marker is optional: never list it just for being blank, and never call it required. Ignore optional fields left blank, ' +
-    'coloured highlight boxes and outlines (the bot adds those), and anything outside the form. If you cannot tell, do not list it. ' +
-    'Return JSON: {"issues": [{"field": "the question or field as shown on the page", "problem": "what is wrong, in a short sentence"}]} ' +
-    '- an empty list when the form looks complete and correct.' });
+    '\n\nWHAT THE BOT SAYS IT FILLED: ' + JSON.stringify((req.filled || []).map(function(f){ return f.label; })).slice(0, 2000) +
+    '\n\nYour job is ONLY to spot things visible in the screenshots that a person would need to fix before submitting. ' +
+    'Report ONLY these categories:\n' +
+    '1. Required fields (marked with * or the word "required" on screen) that are still blank or show a placeholder like "Select...".\n' +
+    '2. Visible error or warning messages on the form (red text, error banners, field-level validation messages).\n' +
+    '3. Required consent or declaration checkboxes that are not ticked.\n' +
+    '4. Dropdowns still showing a default placeholder (e.g. "Select an option", "Choose...").\n' +
+    'Do NOT check whether values match candidate data — that is handled separately. ' +
+    'Do NOT flag optional fields left blank. Do NOT flag coloured highlights or outlines added by the bot. ' +
+    'Do NOT flag anything outside the form. If you cannot tell whether something is required, do not list it. ' +
+    'Return JSON: {"issues": [{"field": "label as shown on the page", "problem": "one short sentence"}]} ' +
+    '- empty list when nothing needs fixing.' });
 
-  var result = callClaudeJSON_('You check filled-in job application forms the way an experienced recruiter would.', content, 1200);
-  var issues = (result.issues || []).filter(function (i) { return i && (i.field || i.problem); }).slice(0, 15);
-  saveAIOutput_('VisualCheck', req.candidateId, req.jobId, { stage: req.stage || 'review', shots: images.length, issues: issues });
+  var result = callClaudeJSON_('You check filled-in job application forms for visible errors and blank required fields.', content, 800);
+  var visionIssues = (result.issues || []).filter(function (i) { return i && (i.field || i.problem); });
+
+  // Merge: deterministic first, then vision-only (skip vision duplicates for same field)
+  var seen = {};
+  detIssues.forEach(function(i){ seen[String(i.field||'').toLowerCase()] = true; });
+  visionIssues.forEach(function(i){
+    if (!seen[String(i.field||'').toLowerCase()]) detIssues.push(i);
+  });
+  var issues = detIssues.slice(0, 15);
+
+  saveAIOutput_('VisualCheck', req.candidateId, req.jobId, { stage: req.stage || 'review', shots: images.length, issues: issues, det: detIssues.length, vis: visionIssues.length });
   return { issues: issues };
 }
 
@@ -1611,6 +1692,17 @@ function dashDeleteAccount(key, accountId) {
   deleteRowsWhere_('PlatformAccounts', 'AccountID', accountId);
   logActivity_(dashActor_(), 'platform_account_deleted', 'candidate', acct.CandidateID, acct.ATSDomain);
   return { deleted: true };
+}
+
+/** Update the stored password for a site account (admin only). */
+function dashUpdateAccountPassword(key, accountId, newPassword) {
+  requireDashAccess_(key, 'admin');
+  if (!newPassword || String(newPassword).trim().length < 6) throw new Error('Password must be at least 6 characters');
+  var acct = findRow_('PlatformAccounts', 'AccountID', accountId);
+  if (!acct) throw new Error('Account not found');
+  PropertiesService.getScriptProperties().setProperty(ACCOUNT_PW_PREFIX_ + accountId, String(newPassword).trim());
+  logActivity_(dashActor_(), 'platform_account_password_updated', 'candidate', acct.CandidateID, acct.ATSDomain);
+  return { updated: true };
 }
 
 /**

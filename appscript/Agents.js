@@ -146,9 +146,11 @@ function runResumeBuilder_(candidateId, jobId, toneName, revision, deferReview) 
   var tone = getTone_(toneName);
   var read = Date.now();
   var cv = callClaudeJSON_(
-    'You are an expert UK CV writer. Build a tailored CV strictly from the candidate ' +
-    'profile and original CV. Never invent employers, dates, qualifications, languages or ' +
-    'achievements. Weave in the ATS keywords only where the candidate genuinely supports them. Style: ' + tone,
+    'You are an expert UK CV writer and ATS optimisation specialist. Build a tailored CV ' +
+    'strictly from the candidate profile and original CV. Never invent employers, dates, ' +
+    'qualifications, languages or achievements. Maximise ATS score: use the exact ats_keywords ' +
+    'phrases from the job analysis in the profile_summary and skills sections wherever the ' +
+    'candidate genuinely supports them - same spelling and capitalisation. Style: ' + tone,
     'CANDIDATE PROFILE:\n' + cand.AIProfileJSON +
     (cvText ? '\n\nCANDIDATE\'S ORIGINAL CV (source of facts only - not a style guide):\n' + cvText : '') +
     '\n\nCONTACT: ' + [cvText_(cand.FullName)].concat(cvContact_(cand).map(function (c) { return c.text; })).join(', ') +
@@ -688,6 +690,34 @@ function previewCVTemplate() {
 
 function secondsBetween_(fromMs, toMs) { return Math.round((toMs - fromMs) / 100) / 10; }
 
+/**
+ * Strips preamble and trailing AI commentary from a cover letter response.
+ * The letter must start with "Dear" and end with "Yours sincerely" + name.
+ * Any text before "Dear" or after the name is discarded.
+ */
+function extractLetterBody_(raw, fullName) {
+  if (!raw) return raw;
+  var text = raw.trim();
+  // Drop any lines before "Dear ..."
+  var dearIdx = text.search(/^Dear\b/im);
+  if (dearIdx > 0) text = text.slice(dearIdx).trim();
+  // Drop any lines after "Yours sincerely, [newline(s)] [Name]" or "Yours faithfully, ..."
+  var closingRe = /(yours (sincerely|faithfully)[,\s\n]+)/i;
+  var match = closingRe.exec(text);
+  if (match) {
+    // Keep the closing + name only, remove anything after the name line
+    var afterClosing = text.slice(match.index + match[0].length).trimLeft();
+    // The first non-empty line after the closing is the name; drop everything past it
+    var nameLines = afterClosing.split('\n');
+    var nameLine = '';
+    for (var i = 0; i < nameLines.length; i++) {
+      if (nameLines[i].trim()) { nameLine = nameLines[i]; break; }
+    }
+    text = text.slice(0, match.index) + match[0] + nameLine;
+  }
+  return text.trim();
+}
+
 function runCoverLetterBuilder_(candidateId, jobId, toneName, revision, deferReview) {
   var cand = findRow_('Candidates', 'CandidateID', candidateId);
   var job = findRow_('Jobs', 'JobID', jobId);
@@ -695,18 +725,24 @@ function runCoverLetterBuilder_(candidateId, jobId, toneName, revision, deferRev
   cand = ensureProfile_(cand);
 
   var tone = getTone_(toneName);
-  var letter = callClaude_(
-    'You write one page UK cover letters. Evidence based: every claim must trace to the ' +
-    'candidate profile. Company specific and role specific. Human sounding, no template ' +
-    'phrases, no "I am writing to apply". Maximum 320 words. Style: ' + tone,
+  var raw = callClaude_(
+    'You write UK cover letters. Output the letter and nothing else - no preamble, no ' +
+    'notes, no commentary, no advice to the candidate. Never assess fit or explain ' +
+    'reservations. The response begins with "Dear" and ends with the candidate\'s name. ' +
+    'Evidence based: every claim must trace to the candidate profile. Company and role ' +
+    'specific. Human sounding, no template phrases, no "I am writing to apply". ' +
+    'ATS-optimised: weave in exact ats_keywords from the job analysis where genuinely supported. ' +
+    'Maximum 320 words. Style: ' + tone,
     'CANDIDATE PROFILE:\n' + cand.AIProfileJSON +
     '\n\nCANDIDATE NAME: ' + cand.FullName +
     '\n\nJOB ANALYSIS:\n' + job.AnalysisJSON +
-    '\n\nWrite the letter body only, starting "Dear Hiring Manager," (or the named ' +
-    'manager if present in the analysis) and ending "Yours sincerely,\n' + cand.FullName + '".' +
+    '\n\nOutput the letter body only. Start with "Dear Hiring Manager," (or the named ' +
+    'hiring manager if the analysis names one). End with "Yours sincerely,\n\n' + cand.FullName + '". ' +
+    'Do not add any text before "Dear" or after the candidate\'s name.' +
     revisionBrief_(revision),
     1500
   );
+  var letter = extractLetterBody_(raw, cand.FullName);
 
   var letterId = newId_('CL');
   var doc = DocumentApp.create(cand.FullName + ' Cover Letter - ' + job.Company + ' - ' + letterId);
