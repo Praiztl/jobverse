@@ -301,6 +301,9 @@ function dashSaveUser(key, u, send) {
       updateRow_(USERS_SHEET_, row._row, { Name: name, Email: email, Role: role });
       clearUsersCache_();
       logActivity_(dashActor_(), 'user_updated', 'user', u.id, name + ' <' + email + '> ' + role);
+      var oldEmail = String(row.Email || '').trim().toLowerCase();
+      if (oldEmail && oldEmail !== email) revokeDocAccess_(oldEmail, u.id);
+      if (row.Status !== 'Disabled') ensureDocAccess_({ id: String(u.id), email: email, role: role }, true);
       return { saved: true, id: u.id };
     }
 
@@ -314,6 +317,7 @@ function dashSaveUser(key, u, send) {
   } finally {
     lock.releaseLock();
   }
+  ensureDocAccess_({ id: id, email: email, role: role }, true);
   return deliverLink_(id, name, email, role, userKey, send);
 }
 
@@ -326,6 +330,8 @@ function dashSetUserStatus(key, userId, active) {
   updateRow_(USERS_SHEET_, row._row, { Status: active ? 'Active' : 'Disabled' });
   clearUsersCache_();
   logActivity_(dashActor_(), active ? 'user_enabled' : 'user_disabled', 'user', userId, row.Name + ' <' + row.Email + '>');
+  if (active) ensureDocAccess_({ id: String(userId), email: String(row.Email || ''), role: String(row.Role || '') }, true);
+  else revokeDocAccess_(row.Email, userId);
   return { status: active ? 'Active' : 'Disabled' };
 }
 
@@ -362,6 +368,7 @@ function dashRemoveUser(key, userId) {
   deleteRowsWhere_(USERS_SHEET_, 'UserID', userId);
   clearUsersCache_();
   logActivity_(dashActor_(), 'user_removed', 'user', userId, row.Name + ' <' + row.Email + '>');
+  revokeDocAccess_(row.Email, userId);
   return { removed: true };
 }
 
@@ -379,4 +386,89 @@ function deliverLink_(id, name, email, role, userKey, send) {
     }
   }
   return { id: id, link: link, emailed: emailed, emailError: emailError };
+}
+
+/* ------------------------- generated document access ------------------------- */
+// The dashboard shows CVs, cover letters and NHS statements as Google Docs owned by
+// the deploying account, so a person can only preview or open them if those
+// folders are shared with their Google account. Everyone with console access gets
+// that automatically: Admins and Staff can edit (they check and fix documents),
+// Viewers can read. Shared quietly - Drive sends no email.
+
+var DOC_FOLDERS_ = ['Generated CVs', 'Cover Letters', 'NHS Supporting Statements'];
+
+function docFolderIds_() {
+  var root = DriveApp.getFolderById(getConfig_('ROOT_FOLDER_ID'));
+  return DOC_FOLDERS_.map(function (n) { return folderOrCreate_(root, n).getId(); });
+}
+
+/** The Drive role a console role gets on the document folders ('' = none). */
+function docDriveRole_(role) {
+  return role === 'Viewer' ? 'reader' : (role === 'Admin' || role === 'Staff') ? 'writer' : '';
+}
+
+function docAccessCacheKey_(email, role) { return 'docaccess:' + email + ':' + role; }
+
+/** All permissions on a Drive file / folder (Drive API v3). */
+function drivePermissions_(fileId) {
+  var out = [], token;
+  do {
+    var res = Drive.Permissions.list(fileId, { fields: 'nextPageToken,permissions(id,emailAddress,role)', pageSize: 100, pageToken: token });
+    out = out.concat(res.permissions || []);
+    token = res.nextPageToken;
+  } while (token);
+  return out;
+}
+
+/**
+ * Makes sure this console user can open the generated documents. Cheap to call on
+ * every dashboard load: once done (or failed) it isn't retried for a few hours.
+ */
+function ensureDocAccess_(user, force) {
+  if (!user || user.id === 'owner') return;
+  var email = String(user.email || '').trim().toLowerCase(), role = docDriveRole_(user.role);
+  if (!email || !role) return;
+  var cache = CacheService.getScriptCache(), ck = docAccessCacheKey_(email, role);
+  if (!force && cache.get(ck)) return;
+  try {
+    docFolderIds_().forEach(function (folderId) {
+      var p = drivePermissions_(folderId).filter(function (x) { return String(x.emailAddress || '').toLowerCase() === email; })[0];
+      if (!p) Drive.Permissions.create({ type: 'user', role: role, emailAddress: email }, folderId, { sendNotificationEmail: false });
+      else if (p.role !== role && p.role !== 'owner' && p.role !== 'organizer') Drive.Permissions.update({ role: role }, folderId, p.id);
+    });
+    cache.put(ck, 'ok', 21600);
+  } catch (e) {
+    cache.put(ck, 'failed', 3600); // don't retry on every dashboard poll
+    logActivity_('system', 'doc_access_failed', 'user', user.id, email + ': ' + e.message);
+  }
+}
+
+/** Takes a person's access to the generated documents away (disabled / removed). */
+function revokeDocAccess_(email, userId) {
+  email = String(email || '').trim().toLowerCase();
+  if (!email || email === String(Session.getEffectiveUser().getEmail() || '').toLowerCase()) return;
+  var cache = CacheService.getScriptCache();
+  ['reader', 'writer'].forEach(function (r) { cache.remove(docAccessCacheKey_(email, r)); });
+  try {
+    docFolderIds_().forEach(function (folderId) {
+      drivePermissions_(folderId).forEach(function (p) {
+        if (String(p.emailAddress || '').toLowerCase() === email && p.role !== 'owner' && p.role !== 'organizer') {
+          Drive.Permissions.remove(folderId, p.id);
+        }
+      });
+    });
+  } catch (e) {
+    logActivity_('system', 'doc_access_revoke_failed', 'user', userId || '', email + ': ' + e.message);
+  }
+}
+
+/**
+ * Run from the Apps Script editor once: shares the document folders with every
+ * active console user right away (otherwise each gets it on their next dashboard load).
+ */
+function shareDocFoldersWithAllUsers() {
+  readRows_(USERS_SHEET_).forEach(function (r) {
+    if (r.Status === 'Disabled') return;
+    ensureDocAccess_({ id: String(r.UserID), email: String(r.Email || ''), role: String(r.Role || '') }, true);
+  });
 }

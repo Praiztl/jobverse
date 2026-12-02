@@ -88,6 +88,14 @@
     .tiny{padding:4px 10px;font-size:12px}
     .btn:focus-visible,.linkbtn:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
     .acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+    .acct-menu{position:relative;display:inline-block}
+    .acct-menu summary{list-style:none;cursor:pointer;font-size:20px;line-height:1;padding:2px 6px;border-radius:4px;color:var(--muted);user-select:none}
+    .acct-menu summary::-webkit-details-marker{display:none}
+    .acct-menu summary:hover{background:var(--hover);color:var(--text)}
+    .acct-menu-pop{position:absolute;right:0;top:calc(100% + 4px);background:var(--card);border:1px solid var(--border);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.12);min-width:160px;z-index:100;padding:4px 0;white-space:nowrap}
+    .acct-menu-pop button{all:unset;display:block;width:100%;padding:8px 16px;font-size:13px;cursor:pointer;color:var(--text);box-sizing:border-box}
+    .acct-menu-pop button:hover{background:var(--hover)}
+    .acct-menu-pop button.danger{color:var(--red)}
 
     input,textarea,select{font-family:inherit;font-size:13.5px;border:1px solid var(--line);border-radius:7px;padding:8px;width:100%;background:#fff;color:var(--ink)}
     input:focus,textarea:focus,select:focus{outline:2px solid var(--mint);outline-offset:0;border-color:var(--moss)}
@@ -1347,14 +1355,18 @@ PAGES.accounts = () => {
   const accts = (D.accounts || []).slice().reverse().filter(a => matches(F.accQ, a.site, a.email, candName(a.cand)));
   return header('Site accounts', 'Accounts the extension created on job sites that need one - one per candidate per site, reused on later applications there. Passwords are random and only shown to Admins.') +
     `<div class="toolbar"><div class="grow"><label>Search</label><input type="search" placeholder="Site, email or candidate" value="${esc(F.accQ || '')}" oninput="setSearch('accQ',this)"></div></div>
-    <div class="card flush"><div class="tablewrap"><table><tr><th>Site</th><th>Candidate</th><th>Login email</th><th>Status</th><th>Notes</th><th></th></tr>` +
+    <div class="card flush"><div class="tablewrap"><table><tr><th>Site</th><th>Candidate</th><th>Login email</th><th>Status</th><th>Notes</th><th style="width:40px"></th></tr>` +
     (accts.length ? accts.map(a => `<tr>
       <td><b>${esc(a.site)}</b></td><td class="mut">${esc(candName(a.cand))}</td><td>${esc(a.email)}</td>
       <td>${chip(a.status)}</td><td class="mut">${esc(a.notes || '')}</td>
-      <td><div class="acts" style="justify-content:flex-end">
-        ${a.status !== 'Created' ? `<button class="btn ghost tiny" onclick="markAccountCreated('${esc(a.id)}')">Mark created</button>` : ''}
-        <button class="btn ghost tiny" onclick="revealPassword('${esc(a.id)}')">Show password</button>
-        <button class="linkbtn" style="color:var(--red)" onclick="deleteAccount('${esc(a.id)}')">Delete</button></div></td>
+      <td style="padding-right:12px;text-align:right"><details class="acct-menu" onclick="this.open&&setTimeout(()=>this.removeAttribute('open'),4000)">
+        <summary title="Actions">&#8942;</summary>
+        <div class="acct-menu-pop">
+          ${a.status !== 'Created' ? `<button onclick="this.closest('details').removeAttribute('open');markAccountCreated('${esc(a.id)}')">Mark created</button>` : ''}
+          <button onclick="this.closest('details').removeAttribute('open');revealPassword('${esc(a.id)}')">Show password</button>
+          ${can('admin') ? `<button onclick="this.closest('details').removeAttribute('open');updateAccountPassword('${esc(a.id)}')">Update password</button>` : ''}
+          <button class="danger" onclick="this.closest('details').removeAttribute('open');deleteAccount('${esc(a.id)}')">Delete</button>
+        </div></details></td>
     </tr>`).join('') : `<tr><td colspan="6">${emptyState('No site accounts yet', 'They appear when the extension meets a sign-up or sign-in page.')}</td></tr>`) +
     '</table></div></div>';
 };
@@ -2178,6 +2190,17 @@ async function deleteAccount(id){
     body: `This removes the saved account for <b>${esc(candName(a.cand))}</b> on <b>${esc(a.site)}</b> (login <b>${esc(a.email)}</b>) and wipes its password. The extension will create a fresh account the next time this candidate applies there.<br><br>Cannot be undone.` });
   if(!ok) return;
   rpc('dashDeleteAccount', id).then(() => { toast('Account deleted'); load(); }).catch(fail);
+}
+
+async function updateAccountPassword(id){
+  const a = (D.accounts || []).find(x => x.id === id);
+  if(!a) return;
+  const pw = await dialog({ title: 'Update password for ' + a.site, ok: 'Save password',
+    body: `Candidate: <b>${esc(candName(a.cand))}</b> &nbsp;·&nbsp; Login email: <b>${esc(a.email)}</b><br>The extension will use the new password the next time it signs in here.`,
+    input: 'New password', placeholder: 'At least 6 characters' });
+  if(!pw) return;
+  if(pw.trim().length < 6){ toast('Password must be at least 6 characters', 'error'); return; }
+  rpc('dashUpdateAccountPassword', id, pw.trim()).then(() => { toast('Password updated'); }).catch(fail);
 }
 
 const HELP_HTML = `

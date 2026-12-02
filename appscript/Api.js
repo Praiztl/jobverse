@@ -1388,7 +1388,7 @@ function failAbandonedApplications_(rows) {
  * after this person's own action.
  */
 function dashData(key, haveVersion, fresh) {
-  requireDashAccess_(key);
+  ensureDocAccess_(requireDashAccess_(key)); // so this person can open the CVs / cover letters it links to
   return dashSnapshot_(haveVersion, fresh);
 }
 
