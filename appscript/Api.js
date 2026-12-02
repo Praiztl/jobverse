@@ -87,6 +87,10 @@ function doPost(e) {
       platformAccount: apiPlatformAccount_,
       reviewDocument: apiReviewDocument_,
       approvedAnswers: apiApprovedAnswers_,
+      recordAnswers: apiRecordAnswers_,
+      answerBank: apiAnswerBank_,
+      siteRecipe: apiSiteRecipe_,
+      recordSiteRecipe: apiRecordSiteRecipe_,
       otherCandidateIdentities: apiOtherCandidateIdentities_,
       updatePlatformAccount: apiUpdatePlatformAccount_,
       findAccountEmail: apiFindAccountEmail_,
@@ -345,6 +349,18 @@ function apiAnswerField_(req) {
 
   var fieldInfo = req.fieldInfo || {};
   var formContext = req.formContext || {};
+
+  // The answer this candidate already sent for the same question: no AI call, and the same answer every time
+  var bank = { exact: null, similar: [] };
+  try { bank = bankLookup_(req.candidateId, fieldInfo); } catch (e) { /* the bank is a help, never a blocker */ }
+  if (bank.exact) {
+    var bankDecision = {
+      action: (fieldInfo.options && fieldInfo.options.length) ? 'select' : 'fill', value: bank.exact.value, confidence: 1,
+      reason: 'Answer bank: ' + (bank.exact.entry.source === 'person' ? 'a person gave this answer' : 'sent on an earlier application') +
+        ' (used ' + bank.exact.entry.uses + 'x)', source: 'bank'
+    };
+    return { answer: bankDecision.value, needsHuman: false, structuredDecision: bankDecision };
+  }
   
   var prompt = 'You are an intelligent form-filling assistant. Decide what action to take for a single form field. ' +
     'Return a structured JSON response with your decision.';
@@ -435,6 +451,9 @@ function apiAnswerField_(req) {
       NHSSocioEconomicBackground: cand.NHSSocioEconomicBackground,
       applicationEmail: cand.ApplicationEmail // passwords are never sent to the AI
     }) +
+    (bank.similar.length ? '\n\nPAST ANSWERS (this candidate\'s answers to similar questions on earlier applications, as sent - ' +
+      'when the field asks the same thing, give the same answer, fitted to this field\'s options; ignore any that ask something ' +
+      'different, e.g. another country or another kind of licence):\n' + JSON.stringify(bank.similar) : '') +
     '\n\nCANDIDATE PROFILE:\n' + cand.AIProfileJSON +
     (job ? '\n\nJOB CONTEXT:\n' + job.AnalysisJSON : '') +
     '\n\nReturn JSON: {"action": "fill|select|check|uncheck|skip|human", "value": "string", "reason": "string", "confidence": 0.0-1.0}',
