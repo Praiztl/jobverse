@@ -350,16 +350,33 @@ function apiAnswerField_(req) {
   var fieldInfo = req.fieldInfo || {};
   var formContext = req.formContext || {};
 
-  // The answer this candidate already sent for the same question: no AI call, and the same answer every time
+  // How sure an answer must be (Risk.gs): a sensitive question is answered only from what is on file
+  var risk = classifyRisk_(fieldInfo.label, fieldInfo.ariaDescribedBy || fieldInfo.describedByText || fieldInfo.description,
+    [fieldInfo.fieldset, fieldInfo.formGroup].filter(function (s) { return typeof s === 'string'; }).join(' '));
+  var evidence = riskEvidence_(cand, risk);
+  var riskInfo = { tier: risk.tier, category: risk.category };
+  var finish = function (decision) {
+    decision.risk = Object.assign({}, riskInfo, decision.basis ? { basis: String(decision.basis) } : {});
+    return { answer: (decision.action === 'fill' || decision.action === 'select') ? decision.value : null,
+      needsHuman: decision.action === 'human', structuredDecision: decision };
+  };
+
+  // The answer this candidate already sent for the same question: no AI call, and the same answer every time.
+  // A sensitive question takes it only if a person gave it - Jobverse's own earlier answer is not evidence.
   var bank = { exact: null, similar: [] };
   try { bank = bankLookup_(req.candidateId, fieldInfo); } catch (e) { /* the bank is a help, never a blocker */ }
-  if (bank.exact) {
-    var bankDecision = {
+  if (bank.exact && (risk.tier !== 'high' || bank.exact.entry.source === 'person')) {
+    return finish({
       action: (fieldInfo.options && fieldInfo.options.length) ? 'select' : 'fill', value: bank.exact.value, confidence: 1,
       reason: 'Answer bank: ' + (bank.exact.entry.source === 'person' ? 'a person gave this answer' : 'sent on an earlier application') +
-        ' (used ' + bank.exact.entry.uses + 'x)', source: 'bank'
-    };
-    return { answer: bankDecision.value, needsHuman: false, structuredDecision: bankDecision };
+        ' (used ' + bank.exact.entry.uses + 'x)', source: 'bank', basis: 'AnswerBank'
+    });
+  }
+  // Nothing on file for a sensitive question: "prefer not to say", blank, or a person - never an AI guess
+  var noEvidence = highRiskWithoutEvidence_(risk, evidence, fieldInfo);
+  if (noEvidence) {
+    saveAIOutput_('FieldAnswerer', req.candidateId, req.jobId, { fieldInfo: fieldInfo, decision: noEvidence, risk: riskInfo });
+    return finish(noEvidence);
   }
   
   var prompt = 'You are an intelligent form-filling assistant. Decide what action to take for a single form field. ' +
@@ -456,7 +473,9 @@ function apiAnswerField_(req) {
       'different, e.g. another country or another kind of licence):\n' + JSON.stringify(bank.similar) : '') +
     '\n\nCANDIDATE PROFILE:\n' + cand.AIProfileJSON +
     (job ? '\n\nJOB CONTEXT:\n' + job.AnalysisJSON : '') +
-    '\n\nReturn JSON: {"action": "fill|select|check|uncheck|skip|human", "value": "string", "reason": "string", "confidence": 0.0-1.0}',
+    riskPrompt_(risk, evidence) +
+    '\n\nReturn JSON: {"action": "fill|select|check|uncheck|skip|human", "value": "string", "reason": "string", "confidence": 0.0-1.0' +
+    (risk.tier === 'high' ? ', "basis": "field name"' : '') + '}',
     800
   );
 
@@ -466,16 +485,8 @@ function apiAnswerField_(req) {
     decision: decision 
   });
 
-  // Convert structured decision to legacy format for compatibility
-  var needsHuman = decision.action === 'human';
-  var answer = (decision.action === 'fill' || decision.action === 'select') ? decision.value : null;
-
-  return { 
-    answer: answer, 
-    needsHuman: needsHuman,
-    // Also return the full structured decision for new clients
-    structuredDecision: decision
-  };
+  // A sensitive answer must name the candidate's field it came from (checkRiskDecision_)
+  return finish(checkRiskDecision_(decision, risk, evidence, fieldInfo));
 }
 
 /**

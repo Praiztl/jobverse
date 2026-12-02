@@ -1802,8 +1802,10 @@ function renderFindings(findings){
     return '<div class="findings kv">' + parsed.map(f => {
       const isUrl = typeof f.value === 'string' && /^https?:\/\//.test(f.value);
       const needs = typeof f.value === 'string' && /^REQUIRES HUMAN/.test(f.value);
+      // A sensitive answer that went on the form (Risk.gs): the reviewer checks it before approving
+      const check = typeof f.label === 'string' && /^CHECK /.test(f.label);
       const val = isUrl ? `<a href="${esc(f.value)}">${esc(f.value)}</a>` : esc(typeof f.value === 'object' ? JSON.stringify(f.value) : f.value);
-      return `<div${needs ? ' style="color:var(--red)"' : ''}><b>${esc(f.label)}:</b> ${val}</div>`;
+      return `<div${needs ? ' style="color:var(--red)"' : check ? ' style="color:var(--amber)"' : ''}><b>${esc(f.label)}:</b> ${val}</div>`;
     }).join('') + '</div>';
   }
   // A Reviewer Agent result for a document
