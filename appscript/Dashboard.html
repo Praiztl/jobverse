@@ -299,17 +299,25 @@ function rpc(fn, ...args){
 // shared = happy with the copy everyone shares (Cache.js) and told "unchanged" if
 // it's the one already held. Without it - after a person's own action, or Refresh -
 // the server reads the sheet, so what they just did can't appear undone.
-function load(background, shared){
+// fast = opening the console: the server sends the copy it holds, however old, so the page draws at
+// once; when that copy is out of date it says so and the page asks again for a current one.
+function load(background, shared, fast){
   if(background && shared && (loadsInFlight || document.hidden)) return;
   const seq = writeSeq;
   loadsInFlight++;
-  rpc('dashData', shared ? dataVersion : '', !shared)
+  rpc('dashData', shared ? dataVersion : '', !shared, !!fast)
     .then(r => {
-      const d = typeof r === 'string' ? JSON.parse(r) : r;
-      loadedAt = Date.now();
+      const stale = !!(r && r.stale);
+      const d = typeof r === 'string' ? JSON.parse(r) : r && r.json ? JSON.parse(r.json) : r;
+      if(stale) setTimeout(() => load(true, true), 0); // after this one has finished: the up-to-date copy
+      else loadedAt = Date.now();
       if(d.unchanged) return;
       if(shared && seq !== writeSeq) return; // something changed while this was on its way - it would undo that on screen
+      if(stale && !loadedAt) loadedAt = Date.now();
       D = d; dataVersion = d.version || '';
+      D.prospectsActive = D.prospects;
+      mergeProspects();
+      PROS.dirty = true; // the open candidate's full list is fetched again (its jobs may have moved on)
       REPORT.at = 0; // the sheet changed (a submission, say): the Reports page works its numbers out again
       STAFF.at = 0;  // and so does Staff activity
       updateBadges();
@@ -327,7 +335,7 @@ function load(background, shared){
     })
     .finally(() => { loadsInFlight--; });
 }
-load(false, true);
+load(false, true, true);
 setInterval(() => load(true, true), 30000);
 // A tab in the background doesn't refresh; it catches up the moment it's looked at
 document.addEventListener('visibilitychange', () => { if(!document.hidden && Date.now() - loadedAt > 30000) load(true, true); });
@@ -670,6 +678,42 @@ function tabsHtml(key, tabs, cur){
 
 const PAGES = {};
 
+/*
+ * Found jobs. The main data carries only the ones being worked on (in line, running, queued in the
+ * last two days) and counts (D.prospectStats); a candidate's full list - most of the console's data
+ * when it was all sent every time - is fetched when the Find jobs or NHS jobs page shows them.
+ * D.prospects is the active ones plus every full list fetched, the fresher row winning.
+ */
+const PROS = { full: {}, loading: {}, at: {}, dirty: false };
+function mergeProspects(){
+  if(!D) return;
+  const byId = new Map();
+  Object.keys(PROS.full).forEach(c => PROS.full[c].forEach(p => byId.set(p.id, p)));
+  (D.prospectsActive || []).forEach(p => {
+    const had = byId.get(p.id);
+    if(had) Object.assign(had, p); else byId.set(p.id, p); // same object kept: pages hold references to it
+  });
+  D.prospects = [...byId.values()];
+}
+/** True once this candidate's full list is here; otherwise starts fetching it and redraws when it arrives. */
+function prospectsReady(cand){
+  if(!cand) return true;
+  const have = !!PROS.full[cand];
+  if((!have || (PROS.dirty && Date.now() - (PROS.at[cand] || 0) > 20000)) && !PROS.loading[cand]){
+    PROS.loading[cand] = true;
+    if(have) PROS.dirty = false;
+    rpc('dashProspects', cand).then(rows => {
+      PROS.full[cand] = rows || []; PROS.at[cand] = Date.now();
+      mergeProspects();
+      if(view === 'prospects' || view === 'nhs') render();
+    }).catch(fail).finally(() => { PROS.loading[cand] = false; });
+  }
+  return have;
+}
+function prospectsLoadingCard(cand){
+  return `<div class="card"><span class="mut">Loading ${esc(candName(cand))}'s found jobs…</span></div>`;
+}
+
 function render(){
   if(!D) return;
   pendingRedraw = false;
@@ -684,7 +728,7 @@ function gettingStartedHtml(){
     { done: D.candidates.length > 0, what: 'Add your first candidate', how: 'They fill in the intake Google Form, then appear under Candidates', to: "'candidates'" },
     { done: ever('extension'), what: 'Install the Chrome extension and connect it', how: 'Load it in chrome://extensions, then paste the web app URL and API token', to: "'help'" },
     { done: ever('autorun'), what: 'Turn on "Auto-run the queue" in the extension', how: 'On the computer that should do the applying', to: "'help'" },
-    { done: D.prospects.some(p => !FOUND_STATUSES.includes(p.status)) || D.applications.length > 0, what: 'Pick jobs to apply to', how: 'Find jobs, then Apply', to: "'prospects'" },
+    { done: !!(D.prospectStats && D.prospectStats.picked) || D.prospects.some(p => !FOUND_STATUSES.includes(p.status)) || D.applications.length > 0, what: 'Pick jobs to apply to', how: 'Find jobs, then Apply', to: "'prospects'" },
     { done: D.applications.some(a => a.status === 'Submitted' || /^Approved/.test(a.status || '')), what: 'Approve your first application', how: 'Applications, then Approve & submit', to: "'applications',{appTab:'review'}" }
   ];
   const left = items.filter(i => !i.done).length;
@@ -706,7 +750,7 @@ PAGES.home = () => {
   const stat = (n, label, to, hot) => `<button class="stat ${hot && n ? 'hot' : ''}" onclick="go(${to})"><b>${n}</b><span>${label}</span></button>`;
 
   const ready = readyApps().length;
-  const found = D.prospects.filter(p => FOUND_STATUSES.includes(p.status)).length;
+  const found = D.prospectStats ? D.prospectStats.found : D.prospects.filter(p => FOUND_STATUSES.includes(p.status)).length;
   const active = D.candidates.filter(c => c.active).length;
   const steps = [
     { title: 'Add a candidate', n: active + ' active', hint: 'Their details and background', to: "'candidates'", now: !active },
@@ -1008,6 +1052,7 @@ PAGES.prospects = () => {
   // The candidate picked here drives Find jobs, the Queue buttons and the table
   const persisted = loadFindJobsCandidate();
   if(F.pCand === undefined) F.pCand = persisted && D.candidates.some(c => c.id === persisted) ? persisted : (D.candidates[0] ? D.candidates[0].id : '');
+  const loaded = prospectsReady(F.pCand);
   let rows = D.prospects;
   if(F.pCand) rows = rows.filter(p => p.cand === F.pCand);
   const statuses = uniq(rows.map(p => p.status)).sort();
@@ -1026,11 +1071,11 @@ PAGES.prospects = () => {
   return header('Find jobs', 'Pick a candidate, find jobs, then press <b>Apply</b> on the ones they should go for. The extension fills them in by itself and asks you before anything is sent.') +
     `<div class="card">
       <div class="toolbar" style="margin-bottom:0">
-        <div class="grow"><label for="pCand">Candidate</label><select id="pCand" onchange="setFindJobsCandidate(this.value)">${candOpts(F.pCand, 'All candidates (view only)')}</select></div>
+        <div class="grow"><label for="pCand">Candidate</label><select id="pCand" onchange="setFindJobsCandidate(this.value)">${candOpts(F.pCand, 'All candidates (in line and running only)')}</select></div>
         <div style="flex:0"><button class="btn primary" onclick="findJobs()" ${one ? '' : 'disabled title="Pick a candidate first"'}>Find new jobs</button></div>
       </div>
       <div class="acts" style="margin-top:12px">
-        <span class="mut">${one ? `<b style="color:var(--ink)">${ready}</b> found. Apply to the newest:` : 'Pick a candidate to choose jobs.'}</span>
+        <span class="mut">${one ? (loaded ? `<b style="color:var(--ink)">${ready}</b> found. Apply to the newest:` : `Loading ${esc(candName(F.pCand))}'s found jobs…`) : 'Pick a candidate to see their found jobs and choose some.'}</span>
         ${[5, 10, 20].map(n => `<button class="btn ghost tiny qbtn" onclick="queueAll(${n})" ${one && ready ? '' : 'disabled'}>${n}</button>`).join('')}
         <button class="btn ghost tiny qbtn" onclick="queueAll(0)" ${one && ready ? '' : 'disabled'}>All ${one ? ready : ''}</button>
         ${one && inLine ? `<button class="btn ghost tiny qbtn" onclick="cancelQueue()" title="Take every job still waiting for this candidate out of line">Cancel queue (${inLine})</button>` : ''}
@@ -1060,7 +1105,7 @@ PAGES.prospects = () => {
         `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Queued')">Apply</button>
          ${/^Skipped/.test(p.status) ? '' : `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Skipped')">Skip</button>`}`}</div></td>
       </tr>`).join('') :
-    `<tr><td colspan="6">${emptyState('No jobs here yet', one ? 'Press "Find new jobs" above.' : '')}</td></tr>`) +
+    `<tr><td colspan="6">${!loaded ? emptyState('Loading found jobs…', '') : emptyState('No jobs here yet', one ? 'Press "Find new jobs" above.' : 'Pick a candidate to see all their found jobs.')}</td></tr>`) +
     '</table></div>' + (pg.total ? pagerHtml(pg, 'prosPage', 'prosSize', [25, 50, 100]) : '') + '</div>';
 };
 
@@ -1119,6 +1164,7 @@ PAGES.nhs = () => {
   const cand = F.pCand;
   const candRow = D.candidates.find(c => c.id === cand) || {};
   const setup = nhsSetup(cand);
+  const loaded = prospectsReady(cand);
   const all = D.prospects.filter(p => p.cand === cand && p.nhs);
   const open = p => { const n = daysUntil(p.nhs.closing); return n === null || n >= 0; };
   const applicable = all.filter(p => FOUND_STATUSES.includes(p.status) && open(p) && !isAdzunaLink(p.url)).length;
@@ -1177,7 +1223,7 @@ PAGES.nhs = () => {
         `${FOUND_STATUSES.includes(p.status) || /^Skipped/.test(p.status) ? `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Queued')">Apply</button>` : ''}
          ${FOUND_STATUSES.includes(p.status) ? `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Skipped')">Skip</button>` : ''}`}</div></td>
       </tr>`; }).join('') :
-    `<tr><td colspan="6">${emptyState(all.length ? 'Nothing matches these filters' : 'No NHS jobs found for this candidate yet', all.length ? '' : 'Set the search above and press "Search NHS Jobs".')}</td></tr>`) +
+    `<tr><td colspan="6">${!loaded ? emptyState('Loading NHS jobs…', '') : emptyState(all.length ? 'Nothing matches these filters' : 'No NHS jobs found for this candidate yet', all.length ? '' : 'Set the search above and press "Search NHS Jobs".')}</td></tr>`) +
     '</table></div>' + (pg.total ? pagerHtml(pg, 'nhsPage', 'nhsSize', [25, 50, 100]) : '') + '</div>';
 };
 

@@ -105,6 +105,7 @@ function doPost(e) {
       takeOverQueue: apiTakeOverQueue_,
       previewNHSJobs: apiPreviewNHSJobs_,
       nextNHSSearch: apiNextNHSSearch_,
+      dashProfile: apiDashProfile_,
       saveNHSSearchResults: apiSaveNHSSearchResults_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
@@ -1423,9 +1424,26 @@ function failAbandonedApplications_(rows) {
  * when it's still current. fresh: skip the shared copy, for a refresh straight
  * after this person's own action.
  */
-function dashData(key, haveVersion, fresh) {
-  ensureDocAccess_(requireDashAccess_(key)); // so this person can open the CVs / cover letters it links to
-  return dashSnapshot_(haveVersion, fresh);
+function dashData(key, haveVersion, fresh, fast) {
+  var t0 = Date.now(), steps = [];
+  var user = requireDashAccess_(key);
+  ensureDocAccess_(user); // so this person can open the CVs / cover letters it links to
+  steps.push('access ' + (Date.now() - t0));
+  var out = dashSnapshot_(haveVersion, fresh, steps, fast);
+  var size = typeof out === 'string' ? out.length : out && out.json ? out.json.length : 0;
+  steps.push((fast ? 'fast ' : '') + 'done ' + (Date.now() - t0) + ' size ' + Math.round(size / 1024) + 'KB' + (out && out.stale ? ' stale' : ''));
+  dashNoteTiming_(steps);
+  return out;
+}
+
+/** The last few dashData timings (how long each console load took on the server), for dashProfile. */
+function dashNoteTiming_(steps) {
+  try {
+    var c = CacheService.getScriptCache();
+    var list = JSON.parse(c.get('dash:timings') || '[]');
+    list.unshift(new Date().toISOString().slice(11, 19) + ' ' + steps.join(', '));
+    c.put('dash:timings', JSON.stringify(list.slice(0, 15)), 21600);
+  } catch (e) {}
 }
 
 function buildDashData_() {
@@ -1453,6 +1471,7 @@ function buildDashData_() {
   });
   var props = PropertiesService.getScriptProperties();
   var tracReady = tracReadyCandidates_();
+  var prospectRows = readProspectsForDash_();
   var docs = latestDocsByJob_();
   var followUpRows = dashFollowUps_(apps);
   return {
@@ -1496,19 +1515,11 @@ function buildDashData_() {
     people: peopleNames_(),
     reviews: awaitingReviews_(docs, reviewRows),
     revisions: documentRevisions_(reviewRows),
-    prospects: readRows_('Prospects', ['ProspectID', 'CandidateID', 'Company', 'JobTitle', 'JobURL', 'Status',
-      'Source', 'FoundAt', 'ClaimedAt', 'QueuedBy', 'QueuedAt', 'Notes'].concat(NHS_PROSPECT_COLUMNS_)).map(function (p) {
-      var out = { id: p.ProspectID, cand: p.CandidateID, company: p.Company, title: p.JobTitle,
-               url: p.JobURL, status: p.Status, source: p.Source, found: toEpochMs_(p.FoundAt), queuedBy: String(p.QueuedBy || ''),
-               queuedAt: toEpochMs_(p.QueuedAt), notes: String(p.Notes || '').slice(0, 200),
-               claimed: p.ClaimedAt ? toEpochMs_(p.ClaimedAt) : 0 };
-      // NHS Jobs vacancies (also ones the general search found before they were marked)
-      if (p.Sector === 'NHS' || /jobs\.nhs\.uk\//i.test(String(p.JobURL || ''))) {
-        out.nhs = { band: p.NHSBand || '', salary: p.Salary || '', closing: sheetDateIso_(p.ClosingDate),
-                    place: p.JobLocation || '', contract: p.ContractType || '', ref: p.NHSRef || '' };
-      }
-      return out;
-    }),
+    // Only the found jobs being worked on (in line, running, queued in the last two days) plus counts:
+    // the full list - thousands of rows, most of the console's data - is fetched per candidate by the
+    // Find jobs / NHS jobs pages (dashProspects)
+    prospects: prospectRows.filter(prospectActive_).map(prospectForDash_),
+    prospectStats: prospectStats_(prospectRows),
     log: recentActivity_(60),
     followUps: followUpRows.map(function (f) {
       return { id: f.FollowUpID, cand: f.CandidateID, app: f.ApplicationID, type: f.Type, company: f.Company,
@@ -1522,6 +1533,56 @@ function buildDashData_() {
                status: a.Status, notes: a.Notes, updated: String(a.UpdatedAt || a.CreatedAt) };
     }),
   };
+}
+
+/* -------- found jobs (Prospects) on the console: a few in the main data, the rest per candidate -------- */
+
+var DASH_FOUND_STATUSES_ = ['Found', 'Found - Manual Review']; // Dashboard.html FOUND_STATUSES
+
+function readProspectsForDash_() {
+  return readRows_('Prospects', ['ProspectID', 'CandidateID', 'Company', 'JobTitle', 'JobURL', 'Status',
+    'Source', 'FoundAt', 'ClaimedAt', 'QueuedBy', 'QueuedAt', 'Notes'].concat(NHS_PROSPECT_COLUMNS_));
+}
+
+function prospectForDash_(p) {
+  var out = { id: p.ProspectID, cand: p.CandidateID, company: p.Company, title: p.JobTitle,
+           url: p.JobURL, status: p.Status, source: p.Source, found: toEpochMs_(p.FoundAt), queuedBy: String(p.QueuedBy || ''),
+           queuedAt: toEpochMs_(p.QueuedAt), notes: String(p.Notes || '').slice(0, 200),
+           claimed: p.ClaimedAt ? toEpochMs_(p.ClaimedAt) : 0 };
+  // NHS Jobs vacancies (also ones the general search found before they were marked)
+  if (p.Sector === 'NHS' || /jobs\.nhs\.uk\//i.test(String(p.JobURL || ''))) {
+    out.nhs = { band: p.NHSBand || '', salary: p.Salary || '', closing: sheetDateIso_(p.ClosingDate),
+                place: p.JobLocation || '', contract: p.ContractType || '', ref: p.NHSRef || '' };
+  }
+  return out;
+}
+
+/** In line, being applied to, or queued in the last two days (the Applications page's "you queued today"). */
+function prospectActive_(p) {
+  var st = String(p.Status || '');
+  return st === 'Queued' || /^In /.test(st) || toEpochMs_(p.QueuedAt) > Date.now() - 2 * 24 * 3600 * 1000;
+}
+
+/** Counts the console shows without the full list: found jobs overall and per candidate. */
+function prospectStats_(rows) {
+  var adzuna = /^https?:\/\/([^\/]+\.)?adzuna\.[a-z.]+(\/|$)/i;
+  var out = { found: 0, picked: false, byCand: {} };
+  rows.forEach(function (p) {
+    var c = out.byCand[p.CandidateID] = out.byCand[p.CandidateID] || { total: 0, found: 0, ready: 0 };
+    c.total++;
+    if (DASH_FOUND_STATUSES_.indexOf(p.Status) > -1) {
+      out.found++; c.found++;
+      if (!adzuna.test(String(p.JobURL || ''))) c.ready++;
+    } else out.picked = true;
+  });
+  return out;
+}
+
+/** One candidate's found jobs, every status - the Find jobs and NHS jobs pages. */
+function dashProspects(key, candidateId) {
+  requireDashAccess_(key);
+  if (!candidateId) return [];
+  return readProspectsForDash_().filter(function (p) { return p.CandidateID === candidateId; }).map(prospectForDash_);
 }
 
 /** Why it was sent back. The notes may have gone on the CV or letter instead, when asking for a new version. */
