@@ -140,7 +140,11 @@ function jobverseHealth() {
  * How long each part of the dashboard's data takes and how big it is - for the
  * extension's API (action dashProfile) and the editor. Reads only.
  */
-function apiDashProfile_() {
+function apiDashProfile_(req) {
+  if (req && req.page) { // the console page exactly as served, for checking it runs
+    var tp = HtmlService.createTemplateFromFile('Dashboard'); tp.dashKey = 'k'; tp.me = { id: 'u', name: 'Test', email: '', role: 'Admin', perms: ['view', 'work', 'admin'] };
+    return { html: tp.evaluate().getContent() };
+  }
   var t = function (fn) { var s = Date.now(); var v = fn(); return { ms: Date.now() - s, v: v }; };
   var out = { tabs: {} };
   SpreadsheetApp.getActiveSpreadsheet().getSheets().forEach(function (sh) {

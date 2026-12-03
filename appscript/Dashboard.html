@@ -1247,9 +1247,10 @@ function nhsReadinessHtml(cand, setup){
  * (one works for every Trac employer). Jobverse never creates one - a person does, at apps.trac.jobs, and
  * saves it here; the extension signs in with it. Without it those applications stop for a person to sign in.
  */
+const TRAC_URL = 'https:' + '/' + '/apps.trac.jobs/'; // HtmlService strips '//' to the end of a line in scripts
 function tracAccountHtml(cand, t){
   const head = `<div class="top" style="margin:14px 0 6px"><h3 style="margin:0">Trac sign-in <span class="chip ${t.filled ? 'c-sub' : 'c-prog'}" style="vertical-align:middle">${t.filled ? '✓ saved' : t.status === 'LoginFailed' ? 'rejected by Trac' : 'not saved'}</span></h3></div>
-    <div class="mut small" style="margin-bottom:8px">Some NHS jobs apply through the employer's Trac site. Create the candidate's Trac account at <a href="https://apps.trac.jobs/" target="_blank" rel="noopener">apps.trac.jobs</a> (one account works for every Trac employer), then save its sign-in here and Jobverse signs in by itself. Without it, those applications stop for a person to sign in; NHS Jobs' own applications don't need it.${t.email ? ' Saved for <b>' + esc(t.email) + '</b>.' : ''}</div>`;
+    <div class="mut small" style="margin-bottom:8px">Some NHS jobs apply through the employer's Trac site. Create the candidate's Trac account at <a href="${TRAC_URL}" target="_blank" rel="noopener">apps.trac.jobs</a> (one account works for every Trac employer), then save its sign-in here and Jobverse signs in by itself. Without it, those applications stop for a person to sign in; NHS Jobs' own applications don't need it.${t.email ? ' Saved for <b>' + esc(t.email) + '</b>.' : ''}</div>`;
   if(!can('admin')) return head + (t.filled ? '' : '<div class="mut small">Ask an admin to save it.</div>');
   return head + `<div class="toolbar" style="margin-bottom:0">
       <div class="grow"><label for="tEmail">Trac email</label><input id="tEmail" type="email" autocomplete="off" value="${esc(t.email || '')}"></div>
