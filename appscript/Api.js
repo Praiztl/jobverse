@@ -1125,6 +1125,8 @@ function platformAccount_(req) {
     };
   }
   if (!req.create) return { found: false };
+  // Trac accounts are made by a person and saved on the NHS jobs page (Trac.gs), never by the extension
+  if (isTracDomain_(domain)) return { found: false, tracRequired: true };
   if (!email) throw new Error('Candidate has no application email on file - add ApplicationEmail before creating site accounts.');
 
   var id = newId_('ACC');
@@ -1450,6 +1452,7 @@ function buildDashData_() {
     if (t.Decision === 'revise') sentBack[t.RefID] = { notes: String(t.Notes || ''), by: String(t.Reviewer || ''), at: toEpochMs_(t.DecidedAt) };
   });
   var props = PropertiesService.getScriptProperties();
+  var tracReady = tracReadyCandidates_();
   var docs = latestDocsByJob_();
   var followUpRows = dashFollowUps_(apps);
   return {
@@ -1466,7 +1469,7 @@ function buildDashData_() {
                // The NHS answers still missing: each one stops every NHS application for a person
                nhsMissing: nhs ? NHS_ANSWER_FIELDS_.filter(function (f) {
                  return !String(c[f[0]] == null ? '' : c[f[0]]).trim() || isPlaceholderValue_(c[f[0]]);
-               }).map(function (f) { return f[1]; }) : [] };
+               }).map(function (f) { return f[1]; }).concat(tracReady[c.CandidateID] ? [] : ['Trac sign-in']) : [] };
     }),
     applications: apps.map(function (a) {
       var errors = String(a.ErrorLog || '').trim().split('\n');
@@ -2308,8 +2311,11 @@ function normaliseJobKey_(url, company, title) {
 function normaliseDomain_(urlOrDomain) {
   var s = String(urlOrDomain || '');
   var m = s.match(/^https?:\/\/([^\/]+)/i);
+  var host = (m ? m[1] : s).toLowerCase().replace(/^www\./, '');
+  // One Trac account works for every employer's Trac site (apps.trac.jobs, ...): Trac.gs
+  if (isTracDomain_(host)) return TRAC_DOMAIN_;
   // www.lemon.io and lemon.io are the same account
-  return (m ? m[1] : s).toLowerCase().replace(/^www\./, '');
+  return host;
 }
  
 function notifyReviewers_(subject, body) {

@@ -722,8 +722,9 @@ PAGES.home = () => {
   D.applications.filter(a => appInfo(a).group === 'sentback').slice(0, 3).forEach(a => todo.push({ text: `Sent back: <b>${esc(a.company)}</b> - ${esc(a.title)} for ${esc(candName(a.cand))}`, meta: 'Update the documents, then Run again', to: `'applications',{appTab:'sentback'}` }));
   groups.slice(0, 3).forEach(g => todo.push({ text: `Check documents for <b>${esc(g.summary)}</b> (${esc(candName(g.cand))})`, meta: g.items.map(t => DOC_LABEL[t.type] || t.type).join(', '), to: `'reviews'` }));
   D.candidates.filter(c => c.active && c.nhs && c.nhsMissing && c.nhsMissing.length).slice(0, 3).forEach(c => todo.push({
-    text: `<b>${esc(c.name)}</b> is missing ${c.nhsMissing.length} NHS answer${c.nhsMissing.length > 1 ? 's' : ''}`,
-    meta: 'Every NHS application stops for a person at: ' + esc(c.nhsMissing.join(', ')) + '. Only the candidate can give these.',
+    text: `<b>${esc(c.name)}</b> is missing ${c.nhsMissing.length} NHS detail${c.nhsMissing.length > 1 ? 's' : ''}`,
+    meta: 'NHS applications stop for a person at: ' + esc(c.nhsMissing.join(', ')) + '. Only the candidate can give these' +
+      (c.nhsMissing.includes('Trac sign-in') ? ' (the Trac sign-in is for jobs that apply through the employer’s Trac site - add it on the NHS jobs page)' : '') + '.',
     to: `'nhs',{pCand:'${esc(c.id)}'}` }));
   att.slice(0, 3).forEach(a => todo.push({ text: `<b>${esc(a.company)}</b> - ${esc(a.title)} (${esc(candName(a.cand))})`, meta: appInfo(a).label, to: `'applications',{appTab:'attention'}` }));
   due.slice(0, 3).forEach(f => todo.push({ text: `Check for a reply from <b>${esc(f.company)}</b> (${esc(candName(f.cand))})`, meta: 'Follow-up due ' + esc(f.due), to: `'followups'` }));
@@ -1086,7 +1087,7 @@ function closingCell(iso){
 
 /** NHS candidates first, under their own heading. */
 function nhsCandOpts(sel){
-  const opt = c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name || c.id)}${c.nhs && c.nhsMissing && c.nhsMissing.length ? ' (' + c.nhsMissing.length + ' NHS answers missing)' : ''}</option>`;
+  const opt = c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name || c.id)}${c.nhs && c.nhsMissing && c.nhsMissing.length ? ' (' + c.nhsMissing.length + ' NHS details missing)' : ''}</option>`;
   const nhs = D.candidates.filter(c => c.nhs), rest = D.candidates.filter(c => !c.nhs);
   if(!nhs.length) return `<option value="" disabled ${sel ? '' : 'selected'}>No NHS candidates yet - mark one on Candidates</option>` + rest.map(opt).join('');
   return `<optgroup label="NHS candidates">${nhs.map(opt).join('')}</optgroup>` + (rest.length ? `<optgroup label="Other candidates">${rest.map(opt).join('')}</optgroup>` : '');
@@ -1191,7 +1192,35 @@ function nhsReadinessHtml(cand, setup){
       <button class="btn ghost tiny" onclick="editCandidate('${esc(cand)}')">Fill in details</button></div>
     <div class="acts" style="flex-wrap:wrap;gap:6px">${items.map(i => `<span class="chip ${i.filled ? 'c-sub' : 'c-prog'}">${i.filled ? '✓' : '–'} ${esc(i.label)}</span>`).join('')}</div>
     ${missing.length ? `<div class="mut small" style="margin-top:8px">Missing ones aren't guessed: on every NHS application that section is left for a person and listed in the review item. Only the candidate can give these answers.</div>` : ''}
+    ${setup.trac ? tracAccountHtml(cand, setup.trac) : ''}
   </div>`;
+}
+
+/**
+ * Some NHS adverts apply through the employer's Trac site, which needs the candidate's own Trac account
+ * (one works for every Trac employer). Jobverse never creates one - a person does, at apps.trac.jobs, and
+ * saves it here; the extension signs in with it. Without it those applications stop for a person to sign in.
+ */
+function tracAccountHtml(cand, t){
+  const head = `<div class="top" style="margin:14px 0 6px"><h3 style="margin:0">Trac sign-in <span class="chip ${t.filled ? 'c-sub' : 'c-prog'}" style="vertical-align:middle">${t.filled ? '✓ saved' : t.status === 'LoginFailed' ? 'rejected by Trac' : 'not saved'}</span></h3></div>
+    <div class="mut small" style="margin-bottom:8px">Some NHS jobs apply through the employer's Trac site. Create the candidate's Trac account at <a href="https://apps.trac.jobs/" target="_blank" rel="noopener">apps.trac.jobs</a> (one account works for every Trac employer), then save its sign-in here and Jobverse signs in by itself. Without it, those applications stop for a person to sign in; NHS Jobs' own applications don't need it.${t.email ? ' Saved for <b>' + esc(t.email) + '</b>.' : ''}</div>`;
+  if(!can('admin')) return head + (t.filled ? '' : '<div class="mut small">Ask an admin to save it.</div>');
+  return head + `<div class="toolbar" style="margin-bottom:0">
+      <div class="grow"><label for="tEmail">Trac email</label><input id="tEmail" type="email" autocomplete="off" value="${esc(t.email || '')}"></div>
+      <div class="grow"><label for="tPw">Trac password</label><input id="tPw" type="password" autocomplete="new-password" placeholder="${t.filled ? 'saved - type to replace' : ''}"></div>
+      <div style="flex:0;align-self:flex-end"><button class="btn ghost" onclick="saveTracAccount('${esc(cand)}')">Save</button></div>
+    </div><span class="mut small" id="tMsg"></span>`;
+}
+
+function saveTracAccount(cand){
+  const email = document.getElementById('tEmail').value.trim(), pw = document.getElementById('tPw').value;
+  const msg = document.getElementById('tMsg');
+  msg.textContent = 'Saving…';
+  rpc('dashSetTracAccount', cand, email, pw).then(() => {
+    toast('Trac sign-in saved');
+    delete NHS.setup[cand];
+    load();
+  }).catch(e => { msg.textContent = ''; fail(e); });
 }
 
 function nhsSearchHtml(cand, setup){
@@ -1339,7 +1368,7 @@ PAGES.candidates = () => {
         <td><input type="number" min="0" value="${c.target}" style="width:76px;padding:5px" aria-label="Target applications for ${esc(c.name)}" title="0 = no limit" onchange="setTarget('${c.id}', this.value)"></td>
         <td><label class="tog"><input type="checkbox" ${c.active?'checked':''} onchange="setActive('${c.id}', this.checked)"> <span>${c.active?'Active':'Inactive'}</span></label></td>
         <td><label class="tog" title="Applies for NHS jobs: shown first on the NHS jobs page, and missing NHS answers are flagged on the Overview"><input type="checkbox" ${c.nhs?'checked':''} onchange="setNHS('${c.id}', this.checked)"> <span>${c.nhs?'NHS':'No'}</span></label>
-          ${c.nhs && c.nhsMissing && c.nhsMissing.length ? `<div class="small" style="color:var(--amber);margin-top:2px" title="Missing: ${esc(c.nhsMissing.join(', '))}">${c.nhsMissing.length} NHS answer${c.nhsMissing.length > 1 ? 's' : ''} missing</div>` : ''}</td>
+          ${c.nhs && c.nhsMissing && c.nhsMissing.length ? `<div class="small" style="color:var(--amber);margin-top:2px" title="Missing: ${esc(c.nhsMissing.join(', '))}">${c.nhsMissing.length} NHS detail${c.nhsMissing.length > 1 ? 's' : ''} missing</div>` : ''}</td>
         <td style="text-align:right"><div class="acts" style="justify-content:flex-end">
           ${c.nhs ? `<button class="btn ghost tiny" onclick="setFindJobsCandidate('${c.id}');go('nhs')">NHS jobs</button>` : ''}
           <button class="btn ghost tiny" onclick="editCandidate('${c.id}')">Details</button>

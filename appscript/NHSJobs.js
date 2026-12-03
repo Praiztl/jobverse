@@ -267,7 +267,13 @@ function dashNHSSetup(key, candidateId) {
       { label: 'Home address with postcode', filled: /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.test(String(cand.Address || '')) },
       { label: 'CV file', filled: filled(cand.CVFileID) },
       { label: 'Application email', filled: filled(cand.ApplicationEmail) }
-    ]
+    ],
+    // Trac.gs: for adverts that apply through the employer's Trac site
+    trac: (function () {
+      var a = tracAccount_(candidateId);
+      var ready = !!(a && a.Status === 'Created' && PropertiesService.getScriptProperties().getProperty(ACCOUNT_PW_PREFIX_ + a.AccountID));
+      return { label: 'Trac sign-in', filled: ready, email: a ? String(a.Email || '') : '', status: a ? a.Status : '' };
+    })()
   };
 }
 
