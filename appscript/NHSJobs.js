@@ -27,7 +27,8 @@ var NHS_ANSWER_FIELDS_ = [
   ['NHSEthnicity', 'Ethnic group', 'Worded as NHS Jobs lists it, e.g. "White - Irish"'],
   ['NHSReligion', 'Religion or belief', 'Worded as NHS Jobs lists it, e.g. "Christianity" or "Prefer not to say"'],
   ['NHSSexualOrientation', 'Sexual orientation', 'Worded as NHS Jobs lists it, e.g. "Prefer not to say"'],
-  ['NHSSocioEconomicBackground', 'Socio-economic background', 'Worded as NHS Jobs lists it']
+  ['NHSSocioEconomicBackground', 'Socio-economic background', 'Worded as NHS Jobs lists it'],
+  ['NHSImmigrationStatus', 'UK immigration status', 'The status the candidate holds, e.g. "British citizen", "Indefinite leave to remain", "Health and Care Worker visa" or "Needs visa sponsorship"']
 ];
 
 function nhsBandLabel_(code) {

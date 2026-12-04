@@ -15,7 +15,7 @@ var JV = {
       'Portfolio', 'References', 'CVFileID', 'CertificateFileIDs', 'DriveFolderID',
       'AIProfileJSON', 'Strengths', 'Weaknesses', 'Notes',
       'NHSUnspentConvictions', 'NHSFitnessToPractice', 'NHSDisabilityGIS',
-      'NHSEthnicity', 'NHSReligion', 'NHSSexualOrientation', 'NHSSocioEconomicBackground'
+      'NHSEthnicity', 'NHSReligion', 'NHSSexualOrientation', 'NHSSocioEconomicBackground', 'NHSImmigrationStatus'
     ],
     FollowUps: [
       'FollowUpID', 'CreatedAt', 'CandidateID', 'ApplicationID', 'Type', 'Company', 'JobTitle',

@@ -45,7 +45,8 @@ var FIELD_ALIASES = {
   NHSEthnicity: ['ethnic group'],
   NHSReligion: ['religion or belief'],
   NHSSexualOrientation: ['sexual orientation'],
-  NHSSocioEconomicBackground: ['main household earner']
+  NHSSocioEconomicBackground: ['main household earner'],
+  NHSImmigrationStatus: ['uk immigration status']
 };
 
 function onFormSubmit(e) {

@@ -50,7 +50,7 @@ var RISK_RULES_ = [
     match: /socio.?economic|parents?'? (main )?occupation|main (household )?earner|free school meals|type of school|first (person in your family|generation)|household income/i },
   { category: 'diversity: other', tier: 'high', evidence: [], decline: true,
     match: /veteran|armed forces|military service|marital|married|civil partnership|pregnan|maternity|caring responsibilit|\bcarer\b|\bage (range|group|bracket|band)\b|what is your age|how old are you/i },
-  { category: 'right to work', tier: 'high', evidence: ['RightToWork', 'VisaStatus', 'Nationality'],
+  { category: 'right to work', tier: 'high', evidence: ['NHSImmigrationStatus', 'RightToWork', 'VisaStatus', 'Nationality'],
     match: /right to work|authori[sz]ed to work|eligib\w* to (work|be employed)|legally (able|entitled|permitted|allowed) to work|work (permit|authori[sz]ation|visa)|sponsor|\bvisa\b|immigration|citizen(ship)?\b|settled status|indefinite leave|nationality|share code/i },
   { category: 'conflict of interest', tier: 'high', evidence: [],
     match: /are you related to|related to (anyone|any (employee|member|director|person|staff))|relatives? (who )?(work|are employed)|family members? (who )?(work|are employed)|conflict of interest|non.?compete|restrictive covenant|previously (been )?(employed|worked) (by|for|at) (us|this|our)|worked (for|at) (us|our company) before/i },

@@ -146,7 +146,7 @@ function apiGetCandidatePayload_(req) {
       NHSUnspentConvictions: c.NHSUnspentConvictions, NHSFitnessToPractice: c.NHSFitnessToPractice,
       NHSDisabilityGIS: c.NHSDisabilityGIS, NHSEthnicity: c.NHSEthnicity,
       NHSReligion: c.NHSReligion, NHSSexualOrientation: c.NHSSexualOrientation,
-      NHSSocioEconomicBackground: c.NHSSocioEconomicBackground,
+      NHSSocioEconomicBackground: c.NHSSocioEconomicBackground, NHSImmigrationStatus: c.NHSImmigrationStatus,
       applicationEmail: c.ApplicationEmail, applicationPassword: c.ApplicationPassword
     },
     profile: profile,
@@ -470,7 +470,7 @@ function apiAnswerField_(req) {
       NHSUnspentConvictions: cand.NHSUnspentConvictions, NHSFitnessToPractice: cand.NHSFitnessToPractice,
       NHSDisabilityGIS: cand.NHSDisabilityGIS, NHSEthnicity: cand.NHSEthnicity,
       NHSReligion: cand.NHSReligion, NHSSexualOrientation: cand.NHSSexualOrientation,
-      NHSSocioEconomicBackground: cand.NHSSocioEconomicBackground,
+      NHSSocioEconomicBackground: cand.NHSSocioEconomicBackground, NHSImmigrationStatus: cand.NHSImmigrationStatus,
       applicationEmail: cand.ApplicationEmail // passwords are never sent to the AI
     }) +
     (bank.similar.length ? '\n\nPAST ANSWERS (this candidate\'s answers to similar questions on earlier applications, as sent - ' +
@@ -2447,7 +2447,7 @@ var CANDIDATE_EDITABLE_ = ['FullName', 'ApplicationEmail', 'Phone', 'Address', '
   'LinkedIn', 'MinSalary', 'NoticePeriod', 'RightToWork',
   // The candidate's own NHS answers (NHSJobs.gs NHS_ANSWER_FIELDS_)
   'NHSUnspentConvictions', 'NHSFitnessToPractice', 'NHSDisabilityGIS', 'NHSEthnicity', 'NHSReligion',
-  'NHSSexualOrientation', 'NHSSocioEconomicBackground'];
+  'NHSSexualOrientation', 'NHSSocioEconomicBackground', 'NHSImmigrationStatus'];
 
 function dashCandidateDetails(key, candidateId) {
   requireDashAccess_(key);
@@ -2461,6 +2461,7 @@ function dashCandidateDetails(key, candidateId) {
 /** Saves edited candidate details; only the fields above, and each change is logged with who made it. */
 function dashSaveCandidateDetails(key, candidateId, fields) {
   requireDashAccess_(key, 'work');
+  ensureColumns_('Candidates', ['NHSImmigrationStatus']);
   var c = findRow_('Candidates', 'CandidateID', candidateId, CANDIDATE_EDITABLE_);
   if (!c) throw new Error('Candidate not found');
   var patch = {}, changes = [];

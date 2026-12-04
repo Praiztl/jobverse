@@ -34,6 +34,25 @@ var NHS_HOUSEHOLD_EARNER_ = [
   "I don't know", 'I prefer not to say'
 ];
 
+var NHS_IMMIGRATION_TITLE_ = 'WHAT IS YOUR UK IMMIGRATION STATUS?';
+/** The statuses NHS and Trac applications ask about (worded close to Trac's options). */
+var NHS_IMMIGRATION_STATUSES_ = [
+  'British citizen', 'Irish national', 'EU Settlement Scheme - Settled status', 'EU Settlement Scheme - Pre-Settled status',
+  'EU/EEA or Swiss national (not applied to the EU Settlement Scheme)', 'Indefinite Leave to Remain',
+  'Skilled Worker visa (sponsored by my current employer)', 'Health and Care Worker visa (sponsored by my current employer)',
+  'British National (Overseas) visa', 'Intra-company visa', 'Graduate visa', 'Student visa', 'Dependant visa',
+  'I do not yet have the right to work in the UK and need visa sponsorship', 'Other'
+];
+
+/** Adds the immigration status question at the end of the NHS page (the form's last page), once. */
+function addNHSImmigrationQuestion_(form) {
+  if (form.getItems().some(function (i) { return i.getTitle().trim().toUpperCase() === NHS_IMMIGRATION_TITLE_; })) return false;
+  form.addListItem().setTitle(NHS_IMMIGRATION_TITLE_)
+    .setHelpText('The status you hold now. NHS and Trac applications ask it as a legal declaration, so it is given exactly as you choose it.')
+    .setChoiceValues(NHS_IMMIGRATION_STATUSES_).setRequired(true);
+  return true;
+}
+
 function nhsIntakeQuestionsAdded_() { return getConfig_('NHS_INTAKE_FORM_ID') === String(getConfig_('FORM_ID') || '') && !!getConfig_('FORM_ID'); }
 
 /** Run once from the Apps Script editor (or the Console's NHS jobs page, as an Admin). Safe to run again. */
@@ -45,7 +64,11 @@ function addNHSQuestionsToIntakeForm() {
     setConfig_('NHS_INTAKE_FORM_ID', formId);
     return { already: already, editUrl: form.getEditUrl(), liveUrl: form.getPublishedUrl() };
   };
-  if (form.getItems().some(function (i) { return i.getTitle().trim().toUpperCase() === NHS_INTAKE_GATE_TITLE_; })) return done(true);
+  if (form.getItems().some(function (i) { return i.getTitle().trim().toUpperCase() === NHS_INTAKE_GATE_TITLE_; })) {
+    // Forms made before the immigration question existed get it added at the end of their NHS page
+    if (addNHSImmigrationQuestion_(form)) logActivity_('system', 'nhs_intake_question_added', 'form', formId, NHS_IMMIGRATION_TITLE_);
+    return done(true);
+  }
 
   var gate = form.addMultipleChoiceItem().setTitle(NHS_INTAKE_GATE_TITLE_)
     .setHelpText('NHS applications ask some legal declarations and equality questions. If you answer Yes, the next page asks them, ' +
@@ -73,6 +96,7 @@ function addNHSQuestionsToIntakeForm() {
   form.addListItem().setTitle('WHAT IS YOUR SEXUAL ORIENTATION?').setChoiceValues(NHS_ORIENTATIONS_).setRequired(true);
   form.addListItem().setTitle('WHAT WAS THE OCCUPATION OF YOUR MAIN HOUSEHOLD EARNER WHEN YOU WERE ABOUT 14?')
     .setChoiceValues(NHS_HOUSEHOLD_EARNER_).setRequired(true);
+  addNHSImmigrationQuestion_(form);
 
   logActivity_('system', 'nhs_intake_questions_added', 'form', formId, form.getEditUrl());
   return done(false);
@@ -101,7 +125,7 @@ function nhsIntakeFields_(answers) {
   };
   out.NHSUnspentConvictions = withDetails(answers.NHSUnspentConvictions, answers.NHSConvictionDetails);
   out.NHSFitnessToPractice = withDetails(answers.NHSFitnessToPractice, answers.NHSFitnessDetails);
-  ['NHSDisabilityGIS', 'NHSEthnicity', 'NHSReligion', 'NHSSexualOrientation', 'NHSSocioEconomicBackground'].forEach(function (k) {
+  ['NHSDisabilityGIS', 'NHSEthnicity', 'NHSReligion', 'NHSSexualOrientation', 'NHSSocioEconomicBackground', 'NHSImmigrationStatus'].forEach(function (k) {
     out[k] = String(answers[k] || '').trim();
   });
   return out;
