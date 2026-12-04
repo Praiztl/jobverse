@@ -152,6 +152,16 @@ function searchProspects_(candidateId) {
     }
   }
 
+  // Board jobs (Remotive, Reed, MyJobMag): the employer's own application page, or how else to apply
+  var closedOnBoard = 0;
+  try { resolveBoardLinks_(candidates); } catch (e) { sourceErrors.push('Finding application pages: ' + e.message); }
+  candidates = candidates.filter(function (job) {
+    if (job.closed) { closedOnBoard++; return false; }
+    if (job.applyUrl && isSeen(job.applyUrl, '', '')) return false; // the same employer page found another way
+    if (job.applyUrl) markSeen(job.applyUrl, '', '');
+    return true;
+  });
+
   candidates.forEach(function (job) {
     appendProspect_(candidateId, job);
     added++;
@@ -163,7 +173,8 @@ function searchProspects_(candidateId) {
   logActivity_('system', 'prospects_found', 'candidate', candidateId,
     added + ' new prospects from ' + enabledSources.join('/') +
     (adzunaDropped ? ' (' + adzunaDropped + ' Adzuna jobs left out: no employer application page found)' : '') +
-    (aiFiltered ? ' (' + aiFiltered + ' filtered out as poor matches)' : ''));
+    (aiFiltered ? ' (' + aiFiltered + ' filtered out as poor matches)' : '') +
+    (closedOnBoard ? ' (' + closedOnBoard + ' already closed on the job board)' : ''));
   return { found: allResults.length, added: added, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
 }
 
@@ -278,11 +289,17 @@ function sourceAdzuna_(what, where, resultsWanted) {
       + '&results_per_page=' + resultsWanted + '&what=' + encodeURIComponent(what)
       + (where ? '&where=' + encodeURIComponent(where) : '') + '&content-type=application/json';
 
+    // A country Adzuna doesn't cover (Nigeria...) is skipped for six hours and logged once, not asked and logged every search
+    var cache = CacheService.getScriptCache();
+    if (cache.get('adzuna:nocountry:' + country)) return;
     var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     var code = res.getResponseCode();
     if (code === 404) {
-      // Country not supported by Adzuna - expected for markets like Nigeria. Skip silently.
-      logActivity_('system', 'adzuna_country_skipped', 'source', country, 'Country not in Adzuna coverage (404) - use JSearch for this market');
+      cache.put('adzuna:nocountry:' + country, '1', 21600);
+      if (!PropertiesService.getScriptProperties().getProperty('ADZUNA_NOCOUNTRY_LOGGED_' + country)) {
+        PropertiesService.getScriptProperties().setProperty('ADZUNA_NOCOUNTRY_LOGGED_' + country, '1');
+        logActivity_('system', 'adzuna_country_skipped', 'source', country, 'Country not in Adzuna coverage (404) - use JSearch for this market');
+      }
       return;
     }
     if (code !== 200) {
@@ -545,9 +562,36 @@ function resolveToATS_(companyName, jobTitle, companyCache) {
 }
 
 /** Probe Greenhouse, Lever and Ashby for a slug. Returns merged job list. */
+/**
+ * Every application system with a public job list per company, asked at once:
+ * Greenhouse, Lever, Ashby, Workable, SmartRecruiters and Recruitee.
+ */
 function probeAllATS_(slug) {
+  var s = encodeURIComponent(slug);
+  var probes = [
+    ['https://api.greenhouse.io/v1/boards/' + s + '/jobs', function (d) {
+      return (d.jobs || []).map(function (j) { return { title: j.title || '', url: j.absolute_url || '', ats: 'Greenhouse' }; }); }],
+    ['https://api.lever.co/v0/postings/' + s + '?mode=json', function (d) {
+      return (Array.isArray(d) ? d : []).map(function (j) { return { title: j.text || '', url: j.hostedUrl || j.applyUrl || '', ats: 'Lever' }; }); }],
+    ['https://api.ashbyhq.com/posting-api/job-board/' + s, function (d) {
+      return (d.jobs || []).filter(function (j) { return j.isListed !== false; })
+        .map(function (j) { return { title: j.title || '', url: j.jobUrl || j.applyUrl || '', ats: 'Ashby' }; }); }],
+    ['https://apply.workable.com/api/v1/widget/accounts/' + s, function (d) {
+      return (d.jobs || []).map(function (j) { return { title: j.title || '', url: j.url || j.application_url || '', ats: 'Workable' }; }); }],
+    ['https://api.smartrecruiters.com/v1/companies/' + s + '/postings?limit=100', function (d) {
+      return (d.content || []).map(function (j) { return { title: j.name || '', url: 'https://jobs.smartrecruiters.com/' + s + '/' + j.id, ats: 'SmartRecruiters' }; }); }]
+  ];
+  // Recruitee boards live on the company's own subdomain, which must be a valid host name
+  if (/^[a-z0-9-]+$/.test(slug)) probes.push(['https://' + slug + '.recruitee.com/api/offers/', function (d) {
+    return (d.offers || []).map(function (j) { return { title: j.title || '', url: j.careers_url || '', ats: 'Recruitee' }; }); }]);
+  var responses;
+  try { responses = UrlFetchApp.fetchAll(probes.map(function (p) { return { url: p[0], muteHttpExceptions: true }; })); }
+  catch (e) { return []; }
   var out = [];
-  out = out.concat(probeGreenhouse_(slug), probeLever_(slug), probeAshby_(slug));
+  responses.forEach(function (r, i) {
+    if (r.getResponseCode() !== 200) return;
+    try { out = out.concat(probes[i][1](JSON.parse(r.getContentText())).filter(function (j) { return j.title && j.url; })); } catch (e) {}
+  });
   return out;
 }
 
@@ -673,7 +717,8 @@ var nhsColumnsReady_ = false; // once per run
 
 /** One found job into Prospects. NHS Jobs vacancies carry their reference, band, salary, closing date and place. */
 function appendProspect_(candidateId, job) {
-  var supportedATS = detectATSFromUrl_(job.url);
+  var status = prospectStartStatus_(job);
+  ensureProspectApplyColumn_();
   var row = {
     ProspectID: newId_('PROS'),
     FoundAt: new Date(),
@@ -682,8 +727,9 @@ function appendProspect_(candidateId, job) {
     JobTitle: job.title || '',
     JobURL: job.url,
     Source: job.source,
-    Status: supportedATS ? 'Found' : 'Found - Manual Review',
-    Notes: supportedATS ? '' : 'No supported ATS detected in this link. Open it, find the real employer application page, and paste that URL in if you want the extension to handle it.'
+    ApplyURL: job.applyUrl || '',
+    Status: status.status,
+    Notes: status.notes
   };
   if (job.nhs) {
     if (!nhsColumnsReady_) { ensureColumns_('Prospects', NHS_PROSPECT_COLUMNS_); nhsColumnsReady_ = true; }
@@ -716,6 +762,29 @@ function prospectJobKey_(company, title) {
 
 function isAdzunaLink_(url) {
   return /^https?:\/\/([^\/]+\.)?adzuna\.[a-z.]+(\/|$)/i.test(String(url || ''));
+}
+
+var prospectApplyColumnReady_ = false;
+function ensureProspectApplyColumn_() {
+  if (prospectApplyColumnReady_) return;
+  ensureColumns_('Prospects', ['ApplyURL']);
+  prospectApplyColumnReady_ = true;
+}
+
+/**
+ * Found jobs the extension can run start as Found: an employer's own site or application
+ * system, or a board job whose application page was found (LinkResolver.gs). Manual Review
+ * is for the ones it can't: an email application, or a board page nobody got past.
+ */
+function prospectStartStatus_(job) {
+  var where = job.applyUrl || job.url;
+  if (job.email) return { status: 'Found - Manual Review', notes: 'Apply by email: the ad asks for applications to be sent to ' + job.email + '.' };
+  if (job.onBoard) return { status: 'Found', notes: job.onBoard };
+  if (detectATSFromUrl_(where) || !isBoardHost_(linkHost_(where))) {
+    return { status: 'Found', notes: job.applyUrl ? 'Application page found on the employer\'s site (' + linkHost_(job.applyUrl) + ').' : '' };
+  }
+  return { status: 'Found - Manual Review', notes: 'Jobverse could not find the employer\'s application page from this ' +
+    (linkHost_(job.url).replace(/^www\./, '') || 'job board') + ' link. Open it, find the application page, and paste that link in to let the extension apply.' };
 }
 
 function detectATSFromUrl_(url) {
