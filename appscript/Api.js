@@ -106,6 +106,8 @@ function doPost(e) {
       previewNHSJobs: apiPreviewNHSJobs_,
       nextNHSSearch: apiNextNHSSearch_,
       dashProfile: apiDashProfile_,
+      runHealth: apiRunHealth_,
+      updateReview: apiUpdateReview_,
       saveNHSSearchResults: apiSaveNHSSearchResults_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
@@ -708,7 +710,7 @@ function apiRequestReview_(req) {
     Summary: req.company + ' - ' + req.jobTitle,
     AIFindings: JSON.stringify(req.snapshot || {}).slice(0, 40000),
     Answers: answersForCell_(req.answers),
-    PersonReasons: JSON.stringify((req.personReasons || []).slice(0, 30)),
+    PersonReasons: personItemsForCell_(req.personReasons),
     Status: 'Awaiting Human'
   });
   var app = findRow_('Applications', 'ApplicationID', req.applicationId);
@@ -745,9 +747,16 @@ function apiApprovedAnswers_(req) {
  * now: `docsChanged` tells it the form holds an old file and must not be sent.
  */
 function apiCheckApproval_(req) {
-  var t = findRow_('ReviewQueue', 'TaskID', req.taskId, ['Status', 'Decision', 'Notes', 'JobID', 'CreatedAt']);
+  var t = findRow_('ReviewQueue', 'TaskID', req.taskId, ['Status', 'Decision', 'Notes', 'JobID', 'CreatedAt', 'PersonAnswers', 'PersonAnswersAt']);
   if (!t) throw new Error('Task not found');
   var out = { status: t.Status, decision: t.Decision || '', notes: t.Notes || '' };
+  // Answers given in the Console since the tab last looked (PersonAnswers.gs): the tab puts them into the form
+  var answersAt = toEpochMs_(t.PersonAnswersAt);
+  if (answersAt && answersAt > (Number(req.answersAfter) || 0)) {
+    var given = parseJsonCell_(t.PersonAnswers, {});
+    out.personAnswersAt = answersAt;
+    out.personAnswers = Object.keys(given).map(function (label) { return { label: label, value: given[label] }; });
+  }
   if (t.Status === 'Decided' && t.Decision === 'approve' && req.checkDocs && t.JobID) {
     out.docsChanged = docsChangedSince_(t.JobID, toEpochMs_(t.CreatedAt), req.cvUrl, req.letterUrl);
   }

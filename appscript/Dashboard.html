@@ -143,6 +143,21 @@
     .score.lo{color:var(--red);border-color:#F0C4B8;background:var(--red-bg)}
     .score.hi{color:var(--green);border-color:#BFE0CB;background:var(--green-bg)}
     .ritem.sub{background:#FBFCF9;max-width:none;margin-top:0;font-size:inherit;color:inherit} /* not the page subtitle's .sub */
+    .findings .fsec{font-weight:600;margin:10px 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted,#666)}
+    .findings .fsec:first-child{margin-top:0}
+    .findings .src{display:inline-block;font-size:11px;padding:0 6px;border-radius:8px;background:#EEF1EC;color:#4A5A4A;margin-left:4px;vertical-align:1px}
+    .findings .src.ai{background:#FFF1D6;color:#7A5200}
+    .findings .src.me{background:#E2F2E7;color:#1F6B3A}
+    .pq{margin-top:10px;border:1px solid #F0C9BE;background:#FFF8F6;border-radius:8px;padding:10px 12px}
+    .pq h4{margin:0 0 6px;font-size:13px;color:var(--red)}
+    .pq .qi{padding:8px 0;border-top:1px dashed #F0C9BE}
+    .pq .qi:first-of-type{border-top:0}
+    .pq .ql{font-weight:600;font-size:13px}
+    .pq .qr{font-size:12px;color:var(--muted,#666);margin:2px 0 6px}
+    .pq select,.pq input[type=text],.pq input[type=date],.pq textarea{width:100%;max-width:560px}
+    .pq textarea{min-height:70px}
+    .pq .multi label{display:block;font-weight:400;font-size:13px}
+    .pq .done{color:var(--green,#2E7D4F);font-size:12px}
 
     /* ---- documents (view inline before approving) ---- */
     .docs{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
@@ -912,6 +927,7 @@ function reviewItemHtml(t, docCount){
       </div>
     </div>
     ${isSub ? `<div class="mut" style="margin-top:4px">${docCount ? `Check the ${docCount > 1 ? 'documents' : 'document'} above first - they are what gets attached. ` : ''}Approving makes the Chrome extension click Submit on the filled form.</div>` : ''}
+    ${isSub ? personQuestionsHtml(t) : ''}
     ${open ? (FINDINGS[t.id] == null ? '<div class="findings">Loading…</div>' : renderFindings(FINDINGS[t.id])) : ''}
   </div>`;
 }
@@ -988,7 +1004,7 @@ function appRowHtml(a){
       ${ready || sentBack ? docStatusHtml(a) : ''}
       ${sub ? `<button class="linkbtn" style="margin-top:6px" onclick="toggleFindings('${sub.id}')" aria-expanded="${OPEN_FINDINGS.has(sub.id)}">${OPEN_FINDINGS.has(sub.id) ? 'Hide what was filled in' : 'What was filled in'}</button>` : ''}</td>
     <td class="mut">${esc(candName(a.cand))}</td>
-    <td>${appChip(a)}${rail(a.status)}${ready && a.needsPerson ? `<div class="err" style="max-width:360px"><b>${a.needsPerson} thing${a.needsPerson > 1 ? 's' : ''} the extension couldn't do</b> - see the red lines in What was filled in, and fix them in the waiting tab, then press Approve &amp; submit here. If you press the site's own Submit instead, the extension records it when the employer confirms; if this row is still here afterwards, use Mark submitted.</div>` : ''}${hint ? `<div class="${s.group === 'attention' ? 'err' : 'mut'}" style="max-width:360px">${esc(hint)}</div>` : ''}
+    <td>${appChip(a)}${rail(a.status)}${ready && a.needsPerson ? `<div class="err" style="max-width:360px"><b>${a.needsPerson} thing${a.needsPerson > 1 ? 's' : ''} the extension couldn't do</b> - answer them on its card under Review (Needs you), or fix them in the waiting tab, then press Approve &amp; submit. If you press the site's own Submit instead, the extension records it when the employer confirms; if this row is still here afterwards, use Mark submitted.</div>` : ''}${hint ? `<div class="${s.group === 'attention' ? 'err' : 'mut'}" style="max-width:360px">${esc(hint)}</div>` : ''}
       ${a.outcome ? `<div style="margin-top:4px">${chip(a.outcome)}</div>` : ''}
       ${a.owner ? `<div class="mut small" style="margin-top:4px">${esc(whoseChrome(a.owner).replace(/^./, c => c.toUpperCase()))}</div>` : ''}</td>
     <td class="mut nowrap" title="${a.createdMs ? esc(new Date(a.createdMs).toLocaleString('en-GB')) : ''}">${esc(shortDate(a.createdMs))}${a.submittedMs ? `<br>sent ${esc(shortDate(a.submittedMs))}` : ''}</td>
@@ -1860,6 +1876,109 @@ function dialog({ title, body, input, placeholder, ok = 'OK', danger = false, va
 /* ------------------------------- findings ------------------------------- */
 
 // Review findings are fetched per item when opened (they can be 40 KB each), then kept for the session
+/* ------------------- questions left for a person (PersonAnswers.gs) ------------------- */
+// A final application the extension could not finish lists what it left; each question is asked
+// here. The answer goes into the waiting tab by itself, and into the candidate's answer bank.
+const PERSON = {}; // taskId -> { items, answers, loading, error, draft: {i: value}, saving, savedAt }
+
+function personQuestionsHtml(t){
+  const app = D.applications.find(a => a.id === t.refId);
+  const P = PERSON[t.id];
+  if(!(app && app.needsPerson) && !(P && P.items && P.items.length)) return '';
+  if(!P){ loadPersonItems(t.id); return '<div class="pq"><h4>Needs you</h4><div class="mut small">Loading what the extension left…</div></div>'; }
+  if(P.loading && !P.items) return '<div class="pq"><h4>Needs you</h4><div class="mut small">Loading what the extension left…</div></div>';
+  if(P.error) return `<div class="pq"><h4>Needs you</h4><div class="err">${esc(P.error)}</div></div>`;
+  const items = P.items || [];
+  if(!items.length) return '';
+  const askable = items.filter(i => ['choice', 'multi', 'text', 'long', 'date'].includes(i.type) && !i.answered);
+  const recent = P.savedAt && Date.now() - P.savedAt < 3 * 60 * 1000;
+  return `<div class="pq"><h4>Needs you: ${items.length} thing${items.length > 1 ? 's' : ''} the extension could not do</h4>
+    <div class="mut small">${askable.length ? 'Answer here and press Save answers. The waiting Chrome tab puts them into the form within a minute, and the candidate’s answer bank keeps them, so the same question is answered without you next time.' : 'These have to be done in the waiting Chrome tab (highlighted red there).'}</div>
+    ${items.map((it, i) => personItemHtml(t.id, it, i, P)).join('')}
+    ${askable.length ? `<div style="margin-top:8px;display:flex;gap:10px;align-items:center"><button class="btn approve tiny" ${P.saving ? 'disabled' : ''} onclick="savePersonAnswers('${t.id}')">${P.saving ? 'Saving…' : 'Save answers'}</button>
+      ${recent ? '<span class="done">Saved - being put into the form. This updates by itself.</span>' : ''}</div>` : ''}
+  </div>`;
+}
+
+function personItemHtml(taskId, it, i, P){
+  const id = 'pq_' + taskId + '_' + i;
+  const given = P.answers && P.answers[it.label];
+  const draft = P.draft && P.draft[i] != null ? P.draft[i] : (given || '');
+  const head = `<div class="ql">${esc(it.label)}${it.required ? ' <span class="err" style="display:inline">*</span>' : ''}</div><div class="qr">${esc(it.reason || '')}</div>`;
+  if(it.answered) return `<div class="qi">${head}<div class="mut small">Saved answer: <b>${esc(it.answered)}</b></div></div>`;
+  const on = `oninput="personDraft('${taskId}',${i},this)" onchange="personDraft('${taskId}',${i},this)"`;
+  let input;
+  if(it.type === 'choice'){
+    input = `<select id="${id}" ${on}><option value="">Choose…</option>${(it.options || []).map(o => `<option${o === draft ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  } else if(it.type === 'multi'){
+    const picked = String(draft).split(' | ');
+    input = `<div class="multi" id="${id}">${(it.options || []).map((o, k) => `<label><input type="checkbox" data-opt="${esc(o)}" ${picked.includes(o) ? 'checked' : ''} onchange="personMulti('${taskId}',${i})"> ${esc(o)}</label>`).join('')}</div>`;
+  } else if(it.type === 'long'){
+    input = `<textarea id="${id}" ${on}>${esc(draft)}</textarea>`;
+  } else if(it.type === 'date'){
+    input = `<input type="date" id="${id}" value="${esc(draft)}" ${on}>`;
+  } else if(it.type === 'text'){
+    input = `<input type="text" id="${id}" value="${esc(draft)}" ${on}>`;
+  } else {
+    input = `<div class="mut small">${it.type === 'file' ? 'An upload: attach it in the waiting tab.' : 'Do this one in the waiting Chrome tab.'}</div>`;
+  }
+  return `<div class="qi">${head}${input}${given && ['choice', 'multi', 'text', 'long', 'date'].includes(it.type) ? `<div class="mut small">Saved: ${esc(given)}</div>` : ''}</div>`;
+}
+
+function personDraft(taskId, i, el){
+  const P = PERSON[taskId];
+  if(!P) return;
+  P.draft = P.draft || {};
+  P.draft[i] = el.value;
+}
+
+function personMulti(taskId, i){
+  const box = document.getElementById('pq_' + taskId + '_' + i);
+  const P = PERSON[taskId];
+  if(!box || !P) return;
+  P.draft = P.draft || {};
+  P.draft[i] = Array.from(box.querySelectorAll('input:checked')).map(c => c.getAttribute('data-opt')).join(' | ');
+}
+
+async function loadPersonItems(taskId){
+  const P = PERSON[taskId] = PERSON[taskId] || {};
+  if(P.loading) return;
+  P.loading = true;
+  try {
+    const r = await rpc('dashPersonItems', taskId);
+    P.items = r.items || [];
+    P.answers = r.answers || {};
+    P.error = '';
+  } catch(e){
+    P.error = (e && e.message) || String(e);
+  }
+  P.loading = false;
+  render();
+}
+
+async function savePersonAnswers(taskId){
+  const P = PERSON[taskId];
+  if(!P || !P.items) return;
+  const answers = [];
+  P.items.forEach((it, i) => {
+    const v = P.draft && P.draft[i];
+    if(v != null && String(v).trim() && !it.answered) answers.push({ label: it.label, value: String(v).trim() });
+  });
+  if(!answers.length){ toast('Answer at least one question first', true); return; }
+  P.saving = true; render();
+  try {
+    const r = await rpc('dashAnswerPersonItems', taskId, answers);
+    answers.forEach(a => { P.answers[a.label] = a.value; });
+    P.draft = {};
+    P.savedAt = Date.now();
+    toast('Saved ' + r.saved + ' answer' + (r.saved > 1 ? 's' : '') + ' - the waiting tab puts ' + (r.saved > 1 ? 'them' : 'it') + ' in shortly');
+    // The tab reports what is left about a minute later: look again then
+    setTimeout(() => { delete PERSON[taskId]; load(true); }, 45000);
+  } catch(e){ fail(e); }
+  P.saving = false;
+  render();
+}
+
 const FINDINGS = {}, OPEN_FINDINGS = new Set();
 function toggleFindings(id){
   if(OPEN_FINDINGS.has(id)) { OPEN_FINDINGS.delete(id); render(); return; }
@@ -1876,14 +1995,22 @@ function renderFindings(findings){
   try { parsed = JSON.parse(findings); } catch(e){ return `<div class="findings">${esc(findings)}</div>`; }
   // A submission snapshot: [{label, value}, ...]
   if(Array.isArray(parsed)){
-    return '<div class="findings kv">' + parsed.map(f => {
+    const isNeeds = f => typeof f.value === 'string' && /^REQUIRES HUMAN/.test(f.value);
+    // A sensitive answer that went on the form (Risk.gs): the reviewer checks it before approving
+    const isCheck = f => typeof f.label === 'string' && /^CHECK /.test(f.label);
+    const row = f => {
       const isUrl = typeof f.value === 'string' && /^https?:\/\//.test(f.value);
-      const needs = typeof f.value === 'string' && /^REQUIRES HUMAN/.test(f.value);
-      // A sensitive answer that went on the form (Risk.gs): the reviewer checks it before approving
-      const check = typeof f.label === 'string' && /^CHECK /.test(f.label);
       const val = isUrl ? `<a href="${esc(f.value)}">${esc(f.value)}</a>` : esc(typeof f.value === 'object' ? JSON.stringify(f.value) : f.value);
-      return `<div${needs ? ' style="color:var(--red)"' : check ? ' style="color:var(--amber)"' : ''}><b>${esc(f.label)}:</b> ${val}</div>`;
-    }).join('') + '</div>';
+      // Where the answer came from: the AI's own words get the closest look
+      const src = f.source ? ` <span class="src ${/^AI$/.test(f.source) ? 'ai' : /person/.test(f.source) ? 'me' : ''}">${esc(f.source)}</span>` : '';
+      return `<div${isNeeds(f) ? ' style="color:var(--red)"' : isCheck(f) ? ' style="color:var(--amber)"' : ''}><b>${esc(f.label)}:</b> ${val}${src}</div>`;
+    };
+    const needs = parsed.filter(isNeeds), checks = parsed.filter(isCheck), rest = parsed.filter(f => !isNeeds(f) && !isCheck(f));
+    const ai = rest.filter(f => f.source === 'AI').length;
+    return '<div class="findings kv">' +
+      (needs.length ? `<div class="fsec">Left for a person (${needs.length})</div>` + needs.map(row).join('') : '') +
+      (checks.length ? `<div class="fsec">Sensitive answers to check (${checks.length})</div>` + checks.map(row).join('') : '') +
+      `<div class="fsec">What goes on the form${ai ? ` - ${ai} answer${ai > 1 ? 's' : ''} written by the AI, marked AI` : ''}</div>` + rest.map(row).join('') + '</div>';
   }
   // A Reviewer Agent result for a document
   if(parsed && (parsed.issues || parsed.unsupported_claims || parsed.missing_keywords)){
