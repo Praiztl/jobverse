@@ -112,6 +112,8 @@ function doPost(e) {
       resolveProspectLinks: apiResolveProspectLinks_,
       emailApplication: apiEmailApplication_,
       emailProspectsBackfill: apiEmailProspectsBackfill_,
+      exportLearning: apiExportLearning_,
+      importLearning: apiImportLearning_,
       saveNHSSearchResults: apiSaveNHSSearchResults_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
