@@ -110,6 +110,8 @@ function doPost(e) {
       updateReview: apiUpdateReview_,
       resolveLinks: apiResolveLinks_,
       resolveProspectLinks: apiResolveProspectLinks_,
+      emailApplication: apiEmailApplication_,
+      emailProspectsBackfill: apiEmailProspectsBackfill_,
       saveNHSSearchResults: apiSaveNHSSearchResults_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
@@ -910,14 +912,15 @@ function apiListProspects_(req) {
       'Remove it from chrome://extensions, load the current one (version ' + CURRENT_EXTENSION_VERSION_ + '), ' +
       'then paste your console sign-in link into its Connection settings.');
   }
-  return readRows_('Prospects', ['ProspectID', 'CandidateID', 'Status', 'JobURL', 'ApplyURL', 'Company', 'JobTitle', 'QueuedBy'])
+  return readRows_('Prospects', ['ProspectID', 'CandidateID', 'Status', 'JobURL', 'ApplyURL', 'ApplyEmail', 'Company', 'JobTitle', 'QueuedBy'])
     .filter(function (p) {
       return p.CandidateID === req.candidateId && (!req.status || p.Status === req.status) &&
         (p.Status !== 'Queued' || ownedByCaller_(p.QueuedBy));
     })
     .map(function (p) {
       var url = p.ApplyURL || p.JobURL; // the employer's page behind a job-board link, when found
-      return { id: p.ProspectID, url: url, boardUrl: p.ApplyURL ? p.JobURL : '', company: p.Company, title: p.JobTitle, ats: detectATSName_(url) };
+      return { id: p.ProspectID, url: url, boardUrl: p.ApplyURL ? p.JobURL : '', applyEmail: p.ApplyEmail || '',
+        company: p.Company, title: p.JobTitle, ats: p.ApplyEmail ? 'Email' : detectATSName_(url) };
     });
 }
  
@@ -987,7 +990,7 @@ function apiNextQueuedProspect_(req) {
   lock.waitLock(20000);
   try {
     ensureColumns_('Prospects', ['ClaimedAt', 'ClaimedBy']);
-    var prospects = readRows_('Prospects', ['ProspectID', 'CandidateID', 'Status', 'JobURL', 'ApplyURL', 'Company', 'JobTitle', 'ClaimedAt', 'QueuedBy']);
+    var prospects = readRows_('Prospects', ['ProspectID', 'CandidateID', 'Status', 'JobURL', 'ApplyURL', 'ApplyEmail', 'Company', 'JobTitle', 'ClaimedAt', 'QueuedBy']);
 
     var stale = prospects.filter(function (p) {
       return p.Status === CLAIMED_STATUS_ && p.ClaimedAt && Date.now() - toEpochMs_(p.ClaimedAt) > CLAIM_STALE_MS_;
@@ -1024,6 +1027,7 @@ function apiNextQueuedProspect_(req) {
     return {
       // The employer's application page when one was found behind a job-board link (LinkResolver.gs)
       prospect: { id: pick.ProspectID, candidateId: pick.CandidateID, url: pick.ApplyURL || pick.JobURL, boardUrl: pick.ApplyURL ? pick.JobURL : '',
+        applyEmail: pick.ApplyEmail || '', // applied for by email (EmailApply.gs)
         company: pick.Company, title: pick.JobTitle },
       remaining: queued.length - 1
     };
@@ -1887,6 +1891,8 @@ function dashDecide(key, taskId, decision, notes) {
   if (t.Type === 'Submission') {
     // The extension submits every approved application: the tab that filled it, or a fresh one
     var app = findRow_('Applications', 'ApplicationID', t.RefID);
+    // An email application is sent from here, now (EmailApply.gs): nothing is recorded if it can't be
+    if (app && app.ATS === EMAIL_ATS_ && decision === 'approve' && app.Status !== 'Submitted') return approveEmailApplication_(t, app, who, notes);
     // Already sent (a person pressed the site's Submit): a late decision must not undo that
     if (app && app.Status !== 'Submitted') updateRow_('Applications', app._row, { Status: decision !== 'approve' ? 'Rejected' : 'Approved - Extension' });
   }

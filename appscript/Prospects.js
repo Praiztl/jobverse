@@ -728,6 +728,7 @@ function appendProspect_(candidateId, job) {
     JobURL: job.url,
     Source: job.source,
     ApplyURL: job.applyUrl || '',
+    ApplyEmail: job.email || '',
     Status: status.status,
     Notes: status.notes
   };
@@ -767,18 +768,18 @@ function isAdzunaLink_(url) {
 var prospectApplyColumnReady_ = false;
 function ensureProspectApplyColumn_() {
   if (prospectApplyColumnReady_) return;
-  ensureColumns_('Prospects', ['ApplyURL']);
+  ensureColumns_('Prospects', ['ApplyURL', 'ApplyEmail']);
   prospectApplyColumnReady_ = true;
 }
 
 /**
  * Found jobs the extension can run start as Found: an employer's own site or application
- * system, or a board job whose application page was found (LinkResolver.gs). Manual Review
- * is for the ones it can't: an email application, or a board page nobody got past.
+ * system, a board job whose application page was found (LinkResolver.gs), or one that asks
+ * for an email (EmailApply.gs). Manual Review is for a board page nobody got past.
  */
 function prospectStartStatus_(job) {
   var where = job.applyUrl || job.url;
-  if (job.email) return { status: 'Found - Manual Review', notes: 'Apply by email: the ad asks for applications to be sent to ' + job.email + '.' };
+  if (job.email) return { status: 'Found', notes: 'Apply by email to ' + job.email + ': Jobverse writes the email with the CV and cover letter attached, for approval before it is sent.' };
   if (job.onBoard) return { status: 'Found', notes: job.onBoard };
   if (detectATSFromUrl_(where) || !isBoardHost_(linkHost_(where))) {
     return { status: 'Found', notes: job.applyUrl ? 'Application page found on the employer\'s site (' + linkHost_(job.applyUrl) + ').' : '' };

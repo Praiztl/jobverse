@@ -922,12 +922,13 @@ function reviewItemHtml(t, docCount){
         <span class="mut">${esc(ago(t.createdMs))}</span>
       </div>
       <div class="acts">
-        <button class="btn approve tiny" onclick="decide('${t.id}','approve')">${isSub ? 'Approve &amp; submit' : 'Approve'}</button>
+        <button class="btn approve tiny" onclick="decide('${t.id}','approve')">${isSub ? (isEmailApp(t) ? 'Approve &amp; send email' : 'Approve &amp; submit') : 'Approve'}</button>
         <button class="btn reject tiny" onclick="decide('${t.id}','revise')">${isSub ? "Don't submit" : 'Send back'}</button>
       </div>
     </div>
     ${isSub ? `<div class="mut" style="margin-top:4px">${docCount ? `Check the ${docCount > 1 ? 'documents' : 'document'} above first - they are what gets attached. ` : ''}Approving makes the Chrome extension click Submit on the filled form.</div>` : ''}
     ${isSub ? personQuestionsHtml(t) : ''}
+    ${isSub ? emailApplicationHtml(t) : ''}
     ${open ? (FINDINGS[t.id] == null ? '<div class="findings">Loading…</div>' : renderFindings(FINDINGS[t.id])) : ''}
   </div>`;
 }
@@ -1876,6 +1877,81 @@ function dialog({ title, body, input, placeholder, ok = 'OK', danger = false, va
 /* ------------------------------- findings ------------------------------- */
 
 // Review findings are fetched per item when opened (they can be 40 KB each), then kept for the session
+/* ------------------------- email applications (EmailApply.gs) ------------------------- */
+// A job that asks for applications by email: the email Jobverse wrote, to read and edit before
+// Approve & send sends it from the candidate's application address with the CV and cover letter.
+const EMAILS = {}; // taskId -> { draft, loading, error, edit: {subject, body, to}, saving }
+const GMAIL_COMPOSE = 'https:' + '/' + '/mail.google.com/mail/?view=cm&fs=1';
+
+function isEmailApp(t){
+  const app = D.applications.find(a => a.id === t.refId);
+  return !!(app && app.ats === 'Email');
+}
+
+function emailApplicationHtml(t){
+  if(!isEmailApp(t)) return '';
+  const E = EMAILS[t.id];
+  if(!E){ loadEmailDraft(t.id); return '<div class="pq em"><h4>Email application</h4><div class="mut small">Loading the email…</div></div>'; }
+  if(E.error) return `<div class="pq em"><h4>Email application</h4><div class="err">${esc(E.error)}</div></div>`;
+  if(!E.draft) return '<div class="pq em"><h4>Email application</h4><div class="mut small">Loading the email…</div></div>';
+  const d = E.draft, ed = E.edit || {};
+  const val = k => ed[k] != null ? ed[k] : d[k];
+  const compose = GMAIL_COMPOSE + '&to=' + encodeURIComponent(val('to')) + '&su=' + encodeURIComponent(val('subject')) + '&body=' + encodeURIComponent(val('body'));
+  const on = k => `oninput="emailEdit('${t.id}','${k}',this)"`;
+  return `<div class="pq em"><h4>Email application - sent from ${esc(d.from)} once you approve</h4>
+    ${d.canSend ? '' : `<div class="err" style="margin-bottom:8px"><b>Jobverse can't send from ${esc(d.from)} yet.</b> ${esc(d.problem)}.
+      Until then, <a href="${esc(compose)}" target="_blank" rel="noopener">open it in Gmail</a> signed in as ${esc(d.from)}, attach the CV and cover letter, send it, then press <b>Mark submitted</b> on the application.</div>`}
+    <div class="qi"><div class="ql">To</div><input type="text" value="${esc(val('to'))}" ${on('to')}></div>
+    <div class="qi"><div class="ql">Subject</div><input type="text" value="${esc(val('subject'))}" ${on('subject')}></div>
+    <div class="qi"><div class="ql">Message</div><textarea style="min-height:170px" ${on('body')}>${esc(val('body'))}</textarea></div>
+    <div class="qi"><div class="ql">Attached as PDFs</div>
+      ${d.cvUrl ? `<a href="${esc(d.cvUrl)}" target="_blank" rel="noopener">CV</a>` : '<span class="err" style="display:inline">No CV - it cannot be sent</span>'}
+      ${d.letterUrl ? ` · <a href="${esc(d.letterUrl)}" target="_blank" rel="noopener">Cover letter</a>` : ''}
+      <span class="mut small"> - the newest version of each is attached when it is sent</span></div>
+    ${d.howToApply ? `<div class="qi"><div class="ql">What the ad says</div><div class="mut small">${esc(d.howToApply)}</div></div>` : ''}
+    <div id="emsave_${t.id}" style="margin-top:8px;${E.edit ? '' : 'display:none'}"><button class="btn tiny" ${E.saving ? 'disabled' : ''} onclick="saveEmailDraft('${t.id}')">${E.saving ? 'Saving…' : 'Save changes'}</button>
+      <span class="mut small">Save before approving - Approve &amp; send sends the saved email.</span></div>
+  </div>`;
+}
+
+function emailEdit(taskId, k, el){
+  const E = EMAILS[taskId];
+  if(!E || !E.draft) return;
+  E.edit = E.edit || {};
+  E.edit[k] = el.value;
+  // Shown without redrawing the page, which would take the cursor out of the box being typed in
+  const bar = document.getElementById('emsave_' + taskId);
+  if(bar) bar.style.display = '';
+}
+
+async function loadEmailDraft(taskId){
+  const E = EMAILS[taskId] = EMAILS[taskId] || {};
+  if(E.loading) return;
+  E.loading = true;
+  try {
+    const r = await rpc('dashEmailDraft', taskId);
+    if(r.none) E.error = 'No email was saved with this application.';
+    else E.draft = r;
+  } catch(e){ E.error = (e && e.message) || String(e); }
+  E.loading = false;
+  render();
+}
+
+async function saveEmailDraft(taskId){
+  const E = EMAILS[taskId];
+  if(!E || !E.edit) return;
+  const d = E.draft, ed = E.edit;
+  E.saving = true; render();
+  try {
+    await rpc('dashSaveEmailDraft', taskId, ed.subject != null ? ed.subject : d.subject, ed.body != null ? ed.body : d.body, ed.to != null ? ed.to : d.to);
+    Object.assign(d, { subject: ed.subject != null ? ed.subject : d.subject, body: ed.body != null ? ed.body : d.body, to: ed.to != null ? ed.to : d.to });
+    E.edit = null;
+    toast('Email saved');
+  } catch(e){ fail(e); }
+  E.saving = false;
+  render();
+}
+
 /* ------------------- questions left for a person (PersonAnswers.gs) ------------------- */
 // A final application the extension could not finish lists what it left; each question is asked
 // here. The answer goes into the waiting tab by itself, and into the candidate's answer bank.
@@ -2053,6 +2129,12 @@ async function decide(id, d){
     if(notes === null) return;
     const app = isSub && D.applications.find(a => a.id === t.refId);
     if(app){ app.status = 'Rejected'; app.sentBack = { notes, by: '', at: Date.now() }; }
+  } else if(t.type === 'Submission' && isEmailApp(t)){
+    const E = EMAILS[t.id];
+    if(E && E.edit){ toast('Save your changes to the email first', true); return; }
+    const to = E && E.draft ? E.draft.to : 'the employer';
+    const ok = await dialog({ title: 'Approve and send this email?', body: `The application email for <b>${esc(t.summary)}</b> goes to <b>${esc(to)}</b> now, from ${esc(candName(t.cand))}'s application address, with the CV and cover letter attached.`, ok: 'Approve & send' });
+    if(!ok) return;
   } else if(t.type === 'Submission'){
     const ok = await dialog({ title: 'Approve and submit?', body: `<b>${esc(t.summary)}</b> for ${esc(candName(t.cand))} will be submitted to the employer shortly by the Chrome extension.`, ok: 'Approve & submit' });
     if(!ok) return;
@@ -2060,7 +2142,7 @@ async function decide(id, d){
   const r = await sendDecisions([t], d, notes);
   if(r.failed) return;
   if(r.already) toast('Already decided by someone else');
-  else if(d === 'approve') toast(t.type === 'Submission' ? 'Approved - it will be submitted shortly' : 'Approved');
+  else if(d === 'approve') toast(t.type === 'Submission' ? (isEmailApp(t) ? 'Sent - the application email is on its way to the employer' : 'Approved - it will be submitted shortly') : 'Approved');
   else toast(r.revising ? 'Sent back - a revised version is being written' : 'Not submitted');
 }
 

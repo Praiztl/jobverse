@@ -197,7 +197,7 @@ function resolveManualReviewProspects_(limit, adzunaDays) {
       out.closed++;
     } else {
       var st = prospectStartStatus_(j);
-      patch = { Status: st.status, Notes: st.notes, ApplyURL: j.applyUrl || '' };
+      patch = { Status: st.status, Notes: st.notes, ApplyURL: j.applyUrl || '', ApplyEmail: j.email || '' };
       if (j.email) out.email++;
       else if (st.status === 'Found') out.found++;
       else out.stillManual++;
@@ -210,3 +210,26 @@ function resolveManualReviewProspects_(limit, adzunaDays) {
 }
 
 function apiResolveProspectLinks_(req) { return resolveManualReviewProspects_(req.limit, req.adzunaDays); }
+
+/**
+ * Jobs an earlier run (or the first backfill) marked "Apply by email" become ordinary found jobs
+ * with their address (ApplyEmail), so queueing one has Jobverse write the email (EmailApply.gs).
+ * -> { updated }.
+ */
+function emailProspectsBackfill_() {
+  ensureProspectApplyColumn_();
+  var n = 0;
+  readRows_('Prospects', ['ProspectID', 'Status', 'Notes', 'ApplyEmail']).forEach(function (p) {
+    if (p.ApplyEmail || !/^(Found - Manual Review|Needs Human - Extension)$/.test(p.Status)) return;
+    var m = String(p.Notes || '').match(/^Apply by email[^@]*?([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i);
+    if (!m) return;
+    var email = m[1].replace(/\.$/, '');
+    updateRow_('Prospects', p._row, { Status: 'Found', ApplyEmail: email,
+      Notes: 'Apply by email to ' + email + ': Jobverse writes the email with the CV and cover letter attached, for approval before it is sent.' });
+    n++;
+  });
+  if (n) { logActivity_('system', 'prospect_email_backfill', 'prospect', '-', n + ' job(s) can now be applied for by email'); dashTouch_(); }
+  return { updated: n };
+}
+
+function apiEmailProspectsBackfill_() { return emailProspectsBackfill_(); }
