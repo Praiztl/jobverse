@@ -114,6 +114,9 @@ function doPost(e) {
       emailProspectsBackfill: apiEmailProspectsBackfill_,
       exportLearning: apiExportLearning_,
       importLearning: apiImportLearning_,
+      nhsSearchQueue: apiNHSSearchQueue_,
+      staffLogCheck: apiStaffLogCheck_,
+      confirmation: apiConfirmation_,
       saveNHSSearchResults: apiSaveNHSSearchResults_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
@@ -2504,4 +2507,48 @@ function dashSaveCandidateDetails(key, candidateId, fields) {
 /** "nil", "N/A", "none", "-" and the like: what a profile says when it has no value. */
 function isPlaceholderValue_(v) {
   return /^\s*(nil|none|null|n\/?a|-+|\.|nothing|not applicable)\s*$/i.test(String(v == null ? '' : v));
+}
+
+/**
+ * A submitted application's confirmation, for anyone who can open the console: the screenshot is a
+ * Drive file and an email application's record is a Gmail thread, both owned by the Jobverse account,
+ * so a staff member opening the link got Google's "request access" page. This reads it as that
+ * account instead. { kind: 'image', dataUrl } | { kind: 'email', to, subject, date, body, attachments } | { kind: 'link', url }.
+ */
+function dashConfirmation(key, applicationId) {
+  requireDashAccess_(key);
+  return confirmationOf_(applicationId);
+}
+/** doPost confirmation { applicationId } - the same, for the extension token (and tests). */
+function apiConfirmation_(req) { return confirmationOf_(req.applicationId); }
+
+function confirmationOf_(applicationId) {
+  var a = findRow_('Applications', 'ApplicationID', applicationId, ['ApplicationID', 'ConfirmationScreenshotURL']);
+  if (!a) throw new Error('Application not found');
+  var url = String(a.ConfirmationScreenshotURL || '');
+  if (!url) throw new Error('No confirmation saved for this application');
+  var thread = url.match(/mail\.google\.com\/.*#[a-z]+\/([0-9a-f]{10,})/i);
+  if (thread) {
+    var t = Gmail.Users.Threads.get('me', thread[1], { format: 'full' });
+    var m = (t.messages || [])[0] || {}, head = {};
+    ((m.payload && m.payload.headers) || []).forEach(function (h) { head[h.name.toLowerCase()] = h.value; });
+    var text = '', files = [];
+    var walk = function (p) {
+      if (!p) return;
+      if (p.filename) files.push(p.filename);
+      else if (p.mimeType === 'text/plain' && p.body && p.body.data && !text) {
+        text = Utilities.newBlob(Utilities.base64DecodeWebSafe(p.body.data)).getDataAsString('UTF-8');
+      }
+      (p.parts || []).forEach(walk);
+    };
+    walk(m.payload);
+    return { kind: 'email', to: head.to || '', from: head.from || '', subject: head.subject || '', date: head.date || '',
+             body: (text || m.snippet || '').slice(0, 20000), attachments: files };
+  }
+  var id = extractDocId_(url);
+  if (!id) return { kind: 'link', url: url };
+  var blob = DriveApp.getFileById(id).getBlob();
+  var type = blob.getContentType() || 'image/png';
+  if (!/^image\//.test(type)) return { kind: 'link', url: url };
+  return { kind: 'image', dataUrl: 'data:' + type + ';base64,' + Utilities.base64Encode(blob.getBytes()) };
 }

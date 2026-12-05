@@ -213,6 +213,10 @@
     #dlg{position:fixed;inset:0;background:rgba(14,27,20,.45);display:none;align-items:center;justify-content:center;z-index:40;padding:16px}
     #dlg.on{display:flex}
     #dlg .box{background:#fff;border-radius:12px;max-width:480px;width:100%;padding:20px 22px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
+    #dlg .box.wide{max-width:min(1000px,96vw)}
+    .shotview{max-height:70vh;overflow:auto;border:1px solid #DDE5E0;border-radius:8px;background:#F6F8F7}
+    .shotview img{display:block;max-width:100%;height:auto}
+    .mailview{white-space:pre-wrap;font:13px/1.5 inherit;max-height:50vh;overflow:auto;border:1px solid #DDE5E0;border-radius:8px;padding:10px 12px;background:#F6F8F7}
     #dlg h3{margin-bottom:8px}
     #dlg .body{font-size:13.5px;color:#33413A;line-height:1.5}
     #dlg textarea{min-height:90px;margin-top:6px}
@@ -1009,7 +1013,7 @@ function appRowHtml(a){
       ${a.outcome ? `<div style="margin-top:4px">${chip(a.outcome)}</div>` : ''}
       ${a.owner ? `<div class="mut small" style="margin-top:4px">${esc(whoseChrome(a.owner).replace(/^./, c => c.toUpperCase()))}</div>` : ''}</td>
     <td class="mut nowrap" title="${a.createdMs ? esc(new Date(a.createdMs).toLocaleString('en-GB')) : ''}">${esc(shortDate(a.createdMs))}${a.submittedMs ? `<br>sent ${esc(shortDate(a.submittedMs))}` : ''}</td>
-    <td>${a.shot ? `<a href="${esc(a.shot)}">screenshot</a>` : '<span class="mut">-</span>'}</td>
+    <td>${a.shot ? `<button class="linkbtn" onclick="viewConfirmation('${a.id}')">${/mail\.google\.com/.test(a.shot) ? 'sent email' : 'screenshot'}</button>` : '<span class="mut">-</span>'}</td>
     <td><div class="acts" style="justify-content:flex-end">
       ${ready ? `<button class="btn approve tiny" ${revising ? 'disabled title="Wait for the new version"' : ''} onclick="approveApp('${a.id}')">Approve &amp; submit</button>
         <button class="btn reject tiny" onclick="rejectApp('${a.id}')">Don't submit</button>` : ''}
@@ -1090,7 +1094,7 @@ PAGES.prospects = () => {
     `<div class="card">
       <div class="toolbar" style="margin-bottom:0">
         <div class="grow"><label for="pCand">Candidate</label><select id="pCand" onchange="setFindJobsCandidate(this.value)">${candOpts(F.pCand, 'All candidates (in line and running only)')}</select></div>
-        <div style="flex:0"><button class="btn primary" onclick="findJobs()" ${one ? '' : 'disabled title="Pick a candidate first"'}>Find new jobs</button></div>
+        <div style="flex:0"><button class="btn primary" id="findJobsBtn" onclick="findJobs()" ${!one ? 'disabled title="Pick a candidate first"' : JOB_SEARCH[F.pCand] ? 'disabled' : ''}>${one && JOB_SEARCH[F.pCand] ? 'Searching…' : 'Find new jobs'}</button></div>
       </div>
       <div class="acts" style="margin-top:12px">
         <span class="mut">${one ? (loaded ? `<b style="color:var(--ink)">${ready}</b> found. Apply to the newest:` : `Loading ${esc(candName(F.pCand))}'s found jobs…`) : 'Pick a candidate to see their found jobs and choose some.'}</span>
@@ -1129,7 +1133,7 @@ PAGES.prospects = () => {
 
 /* --------------------------------- NHS jobs --------------------------------- */
 
-const NHS = { setup: {}, loading: {} }; // candidate id -> dashNHSSetup answer
+const NHS = { setup: {}, loading: {}, last: {} }; // candidate id -> dashNHSSetup answer
 
 function nhsTag(p){ return `<span class="chip c-wait" style="margin-right:6px">NHS${p.nhs && p.nhs.band ? ' · ' + esc(p.nhs.band) : ''}</span>`; }
 
@@ -1227,6 +1231,7 @@ PAGES.nhs = () => {
       <div style="flex:0;min-width:max-content"><label class="tog" style="margin-bottom:9px"><input type="checkbox" ${F.nhsShowClosed ? 'checked' : ''} onchange="setFilter('nhsShowClosed',this.checked)"> Show closed${closedHidden && !F.nhsShowClosed ? ' (' + closedHidden + ')' : ''}</label></div>
     </div>
     <div class="card flush"><div class="tablewrap"><table><tr><th>Closes</th><th>Role / employer</th><th>Band &amp; pay</th><th>Place</th><th>Status</th><th></th></tr>` +
+    (pg.rows.length && nhsSearching(cand) ? `<tr><td colspan="6" class="mut"><b>Searching NHS Jobs…</b> <span class="nhsTblMsg">${esc(nhsMsgFor(cand))}</span> New jobs will appear in this table.</td></tr>` : '') +
     (pg.rows.length ? pg.rows.map(p => {
       const closed = !open(p);
       return `<tr>
@@ -1241,7 +1246,8 @@ PAGES.nhs = () => {
         `${FOUND_STATUSES.includes(p.status) || /^Skipped/.test(p.status) ? `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Queued')">Apply</button>` : ''}
          ${FOUND_STATUSES.includes(p.status) ? `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Skipped')">Skip</button>` : ''}`}</div></td>
       </tr>`; }).join('') :
-    `<tr><td colspan="6">${!loaded ? emptyState('Loading NHS jobs…', '') : emptyState(all.length ? 'Nothing matches these filters' : 'No NHS jobs found for this candidate yet', all.length ? '' : 'Set the search above and press "Search NHS Jobs".')}</td></tr>`) +
+    `<tr><td colspan="6">${!loaded ? emptyState('Loading NHS jobs…', '') : nhsSearching(cand) ? emptyState('Searching NHS Jobs…', '<span class="nhsTblMsg">' + esc(nhsMsgFor(cand)) + '</span> Jobs will appear here when it finishes.')
+      : all.length ? emptyState('Nothing matches these filters', '') : nhsEmptyState(cand)}</td></tr>`) +
     '</table></div>' + (pg.total ? pagerHtml(pg, 'nhsPage', 'nhsSize', [25, 50, 100]) : '') + '</div>';
 };
 
@@ -1315,7 +1321,7 @@ function nhsSearchHtml(cand, setup){
       <div class="grow" style="align-self:flex-end"><label class="tog" style="margin-bottom:9px"><input type="checkbox" ${v.save ? 'checked' : ''} onchange="${set('save', 'this.checked')}"> Save as ${esc(candName(cand))}'s NHS search and run it every morning</label></div>
     </div>
     <div class="acts">
-      <button class="btn primary" onclick="findNHSJobs()">Search NHS Jobs</button>
+      <button class="btn primary" onclick="findNHSJobs()" ${nhsSearching(cand) ? 'disabled' : ''}>${nhsSearching(cand) ? 'Searching…' : 'Search NHS Jobs'}</button>
       ${setup.saved ? `<button class="btn ghost tiny" onclick="clearNHSSearch()">Stop the daily NHS search</button>` : ''}
       <span class="mut" id="nhsMsg">${NHS.msg && NHS.msg.cand === cand && NHS.msg.text ? esc(NHS.msg.text) : v.keywords ? '' : 'Add a role to search for (the candidate has no preferred roles).'}</span>
     </div>
@@ -1331,17 +1337,35 @@ function findNHSJobs(){
   const cand = F.pCand, v = F.nhsForm;
   if(!cand || !v) return;
   if(!String(v.keywords || '').trim()) { toast('Add at least one role to search for'); return; }
-  if(NHS.search && NHS.search.cand === cand && !NHS.search.done) { toast('A search for this candidate is already on its way'); return; }
+  if(nhsSearching(cand)) { toast('A search for this candidate is already on its way'); return; }
   const criteria = { keywords: v.keywords, locations: v.locations, distance: v.distance, bands: v.bands, contract: v.contract, pattern: v.pattern, loose: !!v.loose };
+  NHS.search = { cand, id: null, sent: Date.now(), done: false };
+  delete NHS.last[cand];
   nhsSearchMsg(cand, 'Sending the search to the Jobverse extension…');
+  render();
   rpc('dashFindNHSJobs', cand, criteria, !!v.save)
     .then(r => {
       delete NHS.setup[cand]; // saved or not, show what is now on record
-      NHS.search = { cand, id: r.id, sent: Date.now(), done: false };
+      NHS.search.id = r.id;
+      if(r.note) toast(r.note);
       nhsSearchMsg(cand, 'Waiting for a Chrome with the Jobverse extension to run it (usually within a minute)…');
+      render();
       setTimeout(followNHSSearch, 6000);
     })
-    .catch(e => { nhsSearchMsg(cand, ''); fail(e); });
+    .catch(e => { NHS.search.done = true; nhsSearchMsg(cand, ''); render(); fail(e); });
+}
+
+/** A search sent from this console for the candidate that hasn't finished yet. */
+function nhsSearching(cand){ return !!(NHS.search && NHS.search.cand === cand && !NHS.search.done); }
+function nhsMsgFor(cand){ return NHS.msg && NHS.msg.cand === cand ? NHS.msg.text || '' : ''; }
+
+/** No NHS jobs on record: what the last search said, so it's clear it finished and what to change. */
+function nhsEmptyState(cand){
+  const x = NHS.last[cand];
+  if(!x) return emptyState('No NHS jobs found for this candidate yet', 'Set the search above and press "Search NHS Jobs".');
+  const why = !x.found ? 'NHS Jobs had no vacancies for this search. Try fewer pay bands, a broader role, or leave Places blank for all of England and Wales.'
+    : `NHS Jobs returned ${x.found}, but none were new` + (x.offTopic ? ` (${x.offTopic} didn't match the role - tick "Include loose matches" to keep them)` : '') + (x.closedSkipped ? `, ${x.closedSkipped} had already closed` : '') + '.';
+  return emptyState('The search finished: no NHS jobs found', esc(why + (x.note ? ' ' + x.note : '')) + ' You can change the search and press "Search NHS Jobs" again.');
 }
 
 function followNHSSearch(){
@@ -1351,13 +1375,15 @@ function followNHSSearch(){
     if(r.status === 'done') {
       s.done = true;
       const x = r.result || {};
+      NHS.last[s.cand] = x;
+      if(x.note) toast(x.note);
       nhsSearchMsg(s.cand, `Done: ${x.found || 0} found on NHS Jobs, ${x.added || 0} new` + (x.offTopic ? `, ${x.offTopic} off-topic left out` : '') + (x.closedSkipped ? `, ${x.closedSkipped} already closed` : '') + '.');
       toast(`NHS search done for ${candName(s.cand)}: ${x.added || 0} new job${x.added === 1 ? '' : 's'}`);
       if(x.errors && x.errors.length) toast(x.errors[0], true);
       load();
       return;
     }
-    if(r.status === 'gone') { s.done = true; nhsSearchMsg(s.cand, ''); return; }
+    if(r.status === 'gone') { s.done = true; nhsSearchMsg(s.cand, 'The search finished.'); load(); return; }
     const waited = Date.now() - s.sent;
     nhsSearchMsg(s.cand, r.status === 'running' ? 'A Chrome is searching NHS Jobs now…'
       : waited > 3 * MIN ? 'No Chrome has picked this up yet. Open Chrome on a computer with the Jobverse extension signed in - it runs as soon as one does.'
@@ -1371,6 +1397,7 @@ function nhsSearchMsg(cand, text){
   NHS.msg = { cand, text };
   const el = document.getElementById('nhsMsg');
   if(el && F.pCand === cand) el.textContent = text;
+  if(F.pCand === cand) document.querySelectorAll('.nhsTblMsg').forEach(m => { m.textContent = text; });
 }
 
 async function clearNHSSearch(){
@@ -1572,6 +1599,14 @@ function fetchStaff(range, key){
 }
 function refreshStaff(){ STAFF.key = ''; STAFF.data = null; render(); }
 
+/** Every work note in the period, newest first: kept apart so a busy day of other actions can't hide one. */
+function staffNotesHtml(p, title){
+  if(!p.notes || !p.notes.length) return '';
+  return `<h2>${esc(title)}</h2><div class="card flush"><div class="tablewrap"><table><tr><th>When</th><th>What you recorded</th></tr>` +
+    p.notes.map(e => { const t = new Date(e.ms); return `<tr><td class="mut nowrap">${esc(shortDate(e.ms) + ' ' + t.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}</td><td>${esc(e.detail)}</td></tr>`; }).join('') +
+    '</table></div></div>';
+}
+
 function staffEntryHtml(e){
   const t = new Date(e.ms), what = STAFF_ACTION[e.action] || String(e.action).replace(/^review_/, 'Review: ').replace(/_/g, ' ');
   return `<tr><td class="mut nowrap">${esc(shortDate(e.ms) + ' ' + t.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}</td>
@@ -1611,6 +1646,7 @@ PAGES.staff = () => {
     if(!p) return top + picker + noteForm + `<div class="card">${emptyState('Nothing recorded in this period', '')}</div>`;
     return top + picker + noteForm +
       `<div class="grid">${cats.filter(c => c.key !== 'other' || p.counts.other).map(c => `<div class="stat"><b>${esc(p.counts[c.key])}</b><span>${esc(c.label)}</span></div>`).join('')}</div>` + warn +
+      staffNotesHtml(p, 'Work you recorded') +
       `<h2>Recent</h2><div class="card flush"><div class="tablewrap"><table><tr><th>When</th><th>What</th><th>Detail</th></tr>` +
       (p.recent.length ? p.recent.map(staffEntryHtml).join('') : `<tr><td colspan="3">${emptyState('Nothing recorded in this period', '')}</td></tr>`) +
       '</table></div></div>';
@@ -1637,7 +1673,7 @@ PAGES.staff = () => {
         <td>${p.total ? `<button class="btn ghost tiny" onclick="setFilter('staffOpen', F.staffOpen === '${esc(p.id)}' ? '' : '${esc(p.id)}')">${F.staffOpen === p.id ? 'Hide' : 'Details'}</button>` : ''}</td>
       </tr>`).join('') : `<tr><td colspan="${shown.length + 4}">${emptyState('No staff yet', 'Add people under Team &amp; access - their work shows here.')}</td></tr>`) +
     '</table></div></div>' +
-    (open ? `<h2>${esc(open.name)} - recent work</h2>
+    (open ? staffNotesHtml(open, open.name + ' - work notes') + `<h2>${esc(open.name)} - recent work</h2>
       <div class="card flush"><div class="tablewrap"><table><tr><th>When</th><th>What</th><th>Detail</th></tr>${open.recent.map(staffEntryHtml).join('')}</table></div></div>
       ${open.recent.length < open.total ? `<p class="mut">Showing the newest ${open.recent.length}. The full list is in the ActivityLog sheet (UserID ${esc(open.id)}).</p>` : ''}` : '') +
     noteForm;
@@ -1851,8 +1887,9 @@ const DLG = { open: false };
  * A small modal in place of prompt()/confirm(). Resolves to the typed text (input) / true, or null when cancelled.
  * read: for extra fields put in `body` - called on OK, and what it returns is the result.
  */
-function dialog({ title, body, input, placeholder, ok = 'OK', danger = false, value = '', readonly = false, read = null }){
+function dialog({ title, body, input, placeholder, ok = 'OK', danger = false, value = '', readonly = false, read = null, wide = false }){
   const el = document.getElementById('dlg');
+  el.querySelector('.box').classList.toggle('wide', !!wide);
   document.getElementById('dlgTitle').textContent = title;
   document.getElementById('dlgBody').innerHTML = body || '';
   const wrap = document.getElementById('dlgInputWrap'), ta = document.getElementById('dlgInput');
@@ -1872,6 +1909,29 @@ function dialog({ title, body, input, placeholder, ok = 'OK', danger = false, va
     el.onclick = e => { if(e.target === el) close(null); };
     document.onkeydown = e => { if(e.key === 'Escape') close(null); };
   });
+}
+
+/**
+ * A submitted application's screenshot or sent email, read through the backend: the files belong to
+ * the Jobverse Google account, so opening their links sent staff to Google's "request access" page.
+ */
+function viewConfirmation(appId){
+  const a = D.applications.find(x => x.id === appId) || {};
+  toast('Opening…');
+  rpc('dashConfirmation', appId).then(r => {
+    const title = (a.title || 'Application') + (a.company ? ' - ' + a.company : '');
+    if(r.kind === 'image') {
+      dialog({ title: 'Confirmation: ' + title, ok: 'Close', wide: true,
+        body: `<div class="shotview"><img src="${r.dataUrl}" alt="Screenshot of the employer's confirmation page"></div>
+          <div style="margin-top:8px"><a href="${r.dataUrl}" download="${esc((a.company || 'confirmation').replace(/[^\w -]+/g, ''))}.png">Download</a></div>` });
+    } else if(r.kind === 'email') {
+      dialog({ title: 'Sent email: ' + title, ok: 'Close', wide: true,
+        body: `<div class="small"><b>To</b> ${esc(r.to)}<br><b>From</b> ${esc(r.from)}<br><b>Subject</b> ${esc(r.subject)}<br><b>Sent</b> ${esc(r.date)}` +
+          (r.attachments.length ? `<br><b>Attached</b> ${esc(r.attachments.join(', '))}` : '') + `</div><div class="mailview" style="margin-top:8px">${esc(r.body)}</div>` });
+    } else {
+      dialog({ title: 'Confirmation: ' + title, ok: 'Close', body: `Saved as a link: <a href="${esc(r.url)}" target="_blank" rel="noopener">open it</a>.` });
+    }
+  }).catch(fail);
 }
 
 /* ------------------------------- findings ------------------------------- */
@@ -2293,13 +2353,32 @@ function gen(){
     .finally(() => { btn.disabled = false; });
 }
 
+var JOB_SEARCH = {}; // (var: read by the page before this line runs) candidate id -> when this console started a search for them
+
 function findJobs(){
   const candId = F.pCand;
   if(!candId) { toast('Pick a candidate first'); return; }
-  document.getElementById('pMsg').textContent = 'Searching the job boards…';
+  if(JOB_SEARCH[candId]) { toast('Still searching for ' + candName(candId) + ' - this takes a few minutes'); return; }
+  JOB_SEARCH[candId] = Date.now();
+  const btn = document.getElementById('findJobsBtn'), msg = () => document.getElementById('pMsg');
+  if(btn) { btn.disabled = true; btn.textContent = 'Searching…'; }
+  msg().textContent = 'Searching the job boards - this takes a few minutes. New jobs appear in the table when it finishes.';
+  const done = () => { delete JOB_SEARCH[candId]; const b = document.getElementById('findJobsBtn'); if(b) { b.disabled = false; b.textContent = 'Find new jobs'; } };
   rpc('dashFindProspects', candId)
-    .then(r => { toast(r.busy ? 'Someone is already searching for this candidate - their results will appear here' : `Found ${r.found} jobs, ${r.added} new`); load(); })
-    .catch(e => { document.getElementById('pMsg').textContent = ''; fail(e); });
+    .then(r => {
+      done();
+      if(r.busy) {
+        const mins = r.startedAt ? Math.max(1, Math.round((Date.now() - r.startedAt) / 60000)) : 0;
+        const text = 'A search for ' + candName(candId) + (mins ? ` started ${mins} minute${mins > 1 ? 's' : ''} ago` : '') +
+          (r.startedBy ? ' (' + r.startedBy + ')' : '') + ' is still running. Its jobs appear here when it finishes - try again after that.';
+        msg().textContent = text; toast(text);
+      } else {
+        msg().textContent = `Done: ${r.found} found, ${r.added} new.` + (r.errors && r.errors.length ? ' Some sources had problems: ' + r.errors[0] : '');
+        toast(`Found ${r.found} jobs, ${r.added} new`);
+      }
+      load();
+    })
+    .catch(e => { done(); msg().textContent = ''; fail(e); });
 }
 
 /** Queue the `limit` most recently found prospects for the selected candidate (0 = all of them). */

@@ -65,8 +65,14 @@ function withCandidateSearch_(candidateId, fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    if (cache.get(key)) return { found: 0, added: 0, errors: [], busy: true };
-    cache.put(key, '1', SEARCH_RUNNING_SECONDS_);
+    var running = cache.get(key);
+    if (running) {
+      var info = {};
+      try { info = JSON.parse(running); } catch (e) {}
+      return { found: 0, added: 0, errors: [], busy: true, startedAt: info.at || 0, startedBy: info.by || '' };
+    }
+    // Who and when, so a second press can say "started 2 minutes ago by Ada" rather than just "busy"
+    cache.put(key, JSON.stringify({ at: Date.now(), by: DASH_USER_ ? (DASH_USER_.name || DASH_USER_.email || '') : 'the morning search' }), SEARCH_RUNNING_SECONDS_);
   } finally {
     lock.releaseLock();
   }

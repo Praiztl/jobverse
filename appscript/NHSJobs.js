@@ -41,6 +41,28 @@ function splitList_(v) {
     .map(function (s) { return String(s).trim(); }).filter(Boolean);
 }
 
+/*
+ * NHS Jobs reads a place as a town, city or postcode: "UK" or "Germany" finds nothing at all. It only
+ * lists jobs in England and Wales, so country-wide words mean "anywhere", and other countries are
+ * left out (and the person told).
+ */
+var NHS_ANYWHERE_ = /^(uk|u\.k\.?|united kingdom|great britain|gb|britain|england|wales|england and wales|nationwide|national|anywhere|any|all|everywhere|remote|hybrid|flexible|united kingdom \(uk\))$/i;
+var NHS_ABROAD_ = /^(scotland|northern ireland|ireland|republic of ireland|germany|france|spain|portugal|italy|netherlands|belgium|switzerland|austria|poland|sweden|norway|denmark|finland|europe|eu|usa|us|u\.s\.a?\.?|united states( of america)?|america|canada|australia|new zealand|nigeria|ghana|kenya|south africa|india|pakistan|philippines|uae|dubai|qatar|saudi arabia|singapore|worldwide|international|abroad|overseas)$/i;
+function nhsPlaces_(list) {
+  var out = { places: [], anywhere: false, abroad: [] };
+  splitList_(list).forEach(function (p) {
+    var t = p.replace(/\s+/g, ' ').trim();
+    if (NHS_ANYWHERE_.test(t)) out.anywhere = true;
+    else if (NHS_ABROAD_.test(t)) out.abroad.push(t);
+    else out.places.push(t);
+  });
+  return out;
+}
+function nhsAbroadNote_(abroad) {
+  return abroad && abroad.length ? 'NHS Jobs only lists jobs in England and Wales, so ' + abroad.join(', ') + ' ' +
+    (abroad.length > 1 ? 'were' : 'was') + ' left out of the search.' : '';
+}
+
 /** Only what the feed understands, within limits; anything else is dropped rather than sent. */
 function nhsCleanCriteria_(c) {
   c = c || {};
@@ -86,7 +108,16 @@ function nhsSearchCriteria_(cand, given) {
   try { saved = cand.NHSSearch ? JSON.parse(cand.NHSSearch) : null; } catch (e) { saved = null; }
   var c = nhsCleanCriteria_(given || saved || {});
   if (!c.keywords.length) c.keywords = splitList_(cand.PreferredRoles).slice(0, 3);
-  if (!c.locations.length) c.locations = splitList_(cand.PreferredLocations).slice(0, 3);
+  // Places as NHS Jobs understands them: "UK" means anywhere (and doesn't fall back to the
+  // candidate's preferred places), other countries are left out
+  var typed = nhsPlaces_(c.locations);
+  c.abroad = typed.abroad;
+  c.locations = typed.places;
+  if (!c.locations.length && !typed.anywhere) {
+    var pref = nhsPlaces_(splitList_(cand.PreferredLocations).slice(0, 3));
+    c.locations = pref.places;
+    pref.abroad.forEach(function (a) { if (c.abroad.indexOf(a) === -1) c.abroad.push(a); });
+  }
   return c;
 }
 
@@ -108,7 +139,10 @@ function nhsQueue_() {
 function saveNHSQueue_(q) {
   // Every search still to run, and the most recent finished ones (the Console reads their results)
   var open = q.filter(function (e) { return e.status !== 'done'; });
-  var done = q.filter(function (e) { return e.status === 'done'; }).slice(-NHS_SEARCH_KEEP_DONE_);
+  // Newest kept by when they finished, not by position: an entry that was waiting sits before older
+  // finished ones, and trimming by position dropped every search the moment it finished
+  var done = q.filter(function (e) { return e.status === 'done'; })
+    .sort(function (a, b) { return (a.doneAt || a.at || 0) - (b.doneAt || b.at || 0); }).slice(-NHS_SEARCH_KEEP_DONE_);
   PropertiesService.getScriptProperties().setProperty(NHS_SEARCH_QUEUE_KEY_, JSON.stringify(open.concat(done)));
 }
 function withNHSQueue_(fn) {
@@ -192,8 +226,10 @@ function apiSaveNHSSearchResults_(req) {
                     closing: String(j.closeDate || ''), contract: String(j.type || ''),
                     location: (j.locations || []).map(String).join('; ') } };
   });
-  var result = withCandidateSearch_(e.cand, function () { return ingestNHSJobs_(e.cand, c, jobs, errors); });
-  if (result.busy) throw new Error('Another search for this candidate is running - try again shortly');
+  // Not behind the "one search per candidate" flag: a general search running at the same time can't
+  // add these (Google's servers can't reach NHS Jobs), and refusing left this search hanging
+  var result = ingestNHSJobs_(e.cand, c, jobs, errors);
+  result.note = nhsAbroadNote_(c.abroad);
   delete result.criteria;
   finishNHSSearch_(e.id, result);
   return result;
@@ -294,7 +330,8 @@ function dashFindNHSJobs(key, candidateId, criteria, save) {
     logActivity_(dashActor_(), 'nhs_search_saved', 'candidate', candidateId, JSON.stringify(clean).slice(0, 300));
   }
   var e = requestNHSSearch_(candidateId, clean, dashActor_());
-  return { queued: true, id: e.id, extensionSeen: Number(PropertiesService.getScriptProperties().getProperty(AGENT_SEEN_PREFIX_ + 'extension') || 0) };
+  var who = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'PreferredRoles', 'PreferredLocations', 'NHSSearch']);
+  return { queued: true, id: e.id, note: who ? nhsAbroadNote_(nhsSearchCriteria_(who, clean).abroad) : '', extensionSeen: Number(PropertiesService.getScriptProperties().getProperty(AGENT_SEEN_PREFIX_ + 'extension') || 0) };
 }
 
 /** Where a search sent from the NHS jobs page has got to: waiting, running (a Chrome has it) or done, with its result. */
@@ -330,4 +367,31 @@ function apiPreviewNHSJobs_(req) {
   var kept = jobs.filter(function (j) { return c.loose || nhsTitleMatches_(j.title, c.keywords); });
   return { ms: Date.now() - started, found: jobs.length, kept: kept.length,
            jobs: kept.slice(0, 5).map(function (j) { return { title: j.title, employer: j.company, band: j.nhs.band, salary: j.nhs.salary, closing: j.nhs.closing, place: j.nhs.location }; }) };
+}
+
+/** doPost nhsSearchQueue: where every NHS search on the list has got to, and which candidates have a search running. */
+function apiNHSSearchQueue_() {
+  var cache = CacheService.getScriptCache();
+  var q = nhsQueue_().map(function (e) {
+    var r = e.result || {};
+    return { id: e.id, cand: e.cand, by: /@/.test(String(e.by)) ? 'staff' : e.by, status: e.status, at: e.at ? new Date(e.at).toISOString() : '',
+      claimedAt: e.claimedAt ? new Date(e.claimedAt).toISOString() : '', doneAt: e.doneAt ? new Date(e.doneAt).toISOString() : '',
+      found: r.found, added: r.added, offTopic: r.offTopic, closedSkipped: r.closedSkipped, errors: (r.errors || []).slice(0, 3) };
+  });
+  var busy = {};
+  q.forEach(function (e) { if (cache.get('finding:' + e.cand)) busy[e.cand] = true; });
+  var props = PropertiesService.getScriptProperties(), raw = props.getProperty(NHS_SEARCH_QUEUE_KEY_) || "";
+  var all = props.getProperties(), storeBytes = 0, writable = true, writeError = '';
+  Object.keys(all).forEach(function (k) { storeBytes += k.length + String(all[k]).length; });
+  try { props.setProperty('JV_WRITE_PROBE', String(Date.now())); props.deleteProperty('JV_WRITE_PROBE'); } catch (e) { writable = false; writeError = String(e.message || e); }
+  var sh = sheet_('ActivityLog'), recent = [];
+  if (sh && sh.getLastRow() > 1) {
+    var n = Math.min(400, sh.getLastRow() - 1);
+    recent = sh.getRange(sh.getLastRow() - n + 1, 1, n, 6).getValues()
+      .filter(function (r) { return /prospect|nhs|search|error|fail/i.test(r[2]); })
+      .slice(-25).map(function (r) { return [r[0] instanceof Date ? r[0].toISOString() : r[0], r[2], r[4], String(r[5]).slice(0, 200)]; });
+  }
+  return { now: new Date().toISOString(), rawBytes: Utilities.newBlob(raw).getBytes().length, storeBytes: storeBytes, propertyCount: Object.keys(all).length, writable: writable, writeError: writeError,
+    searchCursor: props.getProperty(SEARCH_CURSOR_KEY_), recentActivity: recent, queue: q, searchFlagSet: Object.keys(busy),
+    extensionSeen: new Date(Number(PropertiesService.getScriptProperties().getProperty(AGENT_SEEN_PREFIX_ + 'extension') || 0)).toISOString() };
 }

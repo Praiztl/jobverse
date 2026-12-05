@@ -30,6 +30,7 @@ var STAFF_CATS_ = [
 var STAFF_SCAN_CHUNK_ = 2000;
 var STAFF_SCAN_MAX_ROWS_ = 40000;  // keeps one read well inside the execution limit
 var STAFF_RECENT_MAX_ = 60;
+var STAFF_NOTES_MAX_ = 300;
 
 /**
  * The category a logged action counts under, and how many it counts as, or null
@@ -79,7 +80,7 @@ function staffActivity_(fromMs, toMs, onlyUserId) {
       name: u ? (u.name || u.email) : id === 'owner' ? 'Owner' : id.replace(/^email:/, ''),
       email: u ? u.email : id === 'owner' ? owner : id.replace(/^email:/, ''),
       role: u ? u.role : 'Admin', status: u ? u.status : 'Active',
-      total: 0, counts: {}, lastMs: 0, days: {}, recent: []
+      total: 0, counts: {}, lastMs: 0, days: {}, recent: [], notes: []
     };
     STAFF_CATS_.forEach(function (c) { p.counts[c.key] = 0; });
     return p;
@@ -119,6 +120,11 @@ function staffActivity_(fromMs, toMs, onlyUserId) {
         p.total += cat.n;
         if (ms > p.lastMs) p.lastMs = ms;
         p.days[Utilities.formatDate(new Date(ms), tz, 'yyyy-MM-dd')] = true;
+        // Work notes are kept apart from the newest-60 list: a busy person's extension runs pushed a
+        // note out of that list within hours, and it looked as if it had been lost
+        if (cat.key === 'notes' && p.notes.length < STAFF_NOTES_MAX_) {
+          p.notes.push({ ms: ms, action: 'work_note', cat: 'notes', via: 'console', ref: '', detail: String(r[5] || '').slice(0, 1000) });
+        }
         if (p.recent.length < STAFF_RECENT_MAX_) {
           p.recent.push({ ms: ms, action: String(r[2] || ''), cat: cat.key, via: actor === 'extension' ? 'extension' : 'console',
                           ref: String(r[4] || ''), detail: String(r[5] || '').slice(0, 300) });
@@ -198,4 +204,24 @@ function staffActivityLines_(fromMs, toMs) {
   });
   if (s.truncated) lines.push('(Only the newest ' + STAFF_SCAN_MAX_ROWS_ + ' log entries were read.)');
   return lines;
+}
+
+/** doPost staffLogCheck: work notes (when, whose - no text), log-clearing events, and rows out of time order. */
+function apiStaffLogCheck_() {
+  var sh = sheet_('ActivityLog'), last = sh ? sh.getLastRow() : 0;
+  if (last < 2) return { rows: 0 };
+  var map = getHeaderMap_(sh), width = Math.max(6, map.UserID || 0);
+  var vals = sh.getRange(2, 1, last - 1, width).getValues();
+  var notes = [], cleared = [], outOfOrder = [], prev = 0, actionsPerUser = {};
+  vals.forEach(function (r, i) {
+    var ms = toEpochMs_(r[0]), uid = map.UserID ? String(r[map.UserID - 1] || '') : '';
+    if (ms && prev && ms < prev - 60000) outOfOrder.push({ row: i + 2, at: new Date(ms).toISOString(), after: new Date(prev).toISOString(), action: String(r[2]) });
+    if (ms) prev = Math.max(prev, ms);
+    if (r[2] === 'work_note') notes.push({ row: i + 2, at: ms ? new Date(ms).toISOString() : String(r[0]), userId: uid, actorIsEmail: /@/.test(String(r[1])) });
+    if (r[2] === 'activity_log_cleared') cleared.push(ms ? new Date(ms).toISOString() : String(r[0]));
+    if (uid) actionsPerUser[uid] = (actionsPerUser[uid] || 0) + 1;
+  });
+  return { rows: vals.length, first: new Date(toEpochMs_(vals[0][0])).toISOString(), notes: notes, cleared: cleared,
+    outOfOrderCount: outOfOrder.length, outOfOrder: outOfOrder.slice(0, 15), actionsPerUser: actionsPerUser,
+    users: usersCached_().map(function (u) { return { id: u.id, role: u.role, status: u.status }; }) };
 }
