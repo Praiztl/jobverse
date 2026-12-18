@@ -9,6 +9,9 @@
 
 var FIELD_ALIASES = {
   FullName: ['full name'],
+  FirstName: ['first name', 'given name', 'forename'],
+  MiddleName: ['middle name', 'middle names'],
+  LastName: ['last name', 'surname', 'family name'],
   Phone: ['mobile number', 'phone', 'contact number'],
   ApplicationEmail: ['application email'],
   EmailAndPassword: ['email address and password'],
@@ -66,6 +69,11 @@ function onFormSubmit(e) {
         answers[key] = Array.isArray(value) ? value.join(', ') : value;
       }
     });
+    // The form may ask for first / middle / last name instead of one full-name box
+    if (!String(answers.FullName || '').trim()) {
+      answers.FullName = [answers.FirstName, answers.MiddleName, answers.LastName]
+        .map(function (p) { return String(p || '').trim(); }).filter(Boolean).join(' ');
+    }
     var loginEmail = e.response.getRespondentEmail() || '';
     var parsedCreds = parseEmailAndPassword_(answers.EmailAndPassword || '');
     var candidateId = newId_('CAND');
