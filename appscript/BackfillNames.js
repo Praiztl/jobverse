@@ -16,7 +16,10 @@ function backfillNames() { return backfillNames_(false); }
 function backfillNames_(dryRun) {
   var formId = getConfig_('FORM_ID');
   if (!formId) throw new Error('Config > FORM_ID is empty - no intake form to read names from.');
-  var responses = FormApp.openById(formId).getResponses().map(function (r) {
+  var form;
+  try { form = FormApp.openById(formId); }
+  catch (err) { throw new Error('Cannot open the form in Config > FORM_ID (' + formId.slice(0, 8) + '...' + formId.slice(-4) + ', ' + formId.length + ' chars): ' + err.message); }
+  var responses = form.getResponses().map(function (r) {
     var name = nameFromResponse_(r);
     return { name: name, email: String(r.getRespondentEmail() || '').toLowerCase(), ms: r.getTimestamp().getTime() };
   }).filter(function (r) { return r.name; });
