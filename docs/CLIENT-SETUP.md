@@ -145,20 +145,7 @@ For each member of staff, open the console's **Team & access** page and add them
    - fill in **Backend URL** (the Web app URL) and **API token** (`API_TOKEN` from Config).
 4. Pin the extension to the toolbar.
 
-To update the extension later, open the Jobverse popup and press **Update Jobverse to v…** (it shows when a newer version has been published; **Updates** under Connection settings opens the same page). The first time on each computer, pick the folder Jobverse was loaded from (`chrome://extensions` → Jobverse → **Details** → **Loaded from**). Keep that folder where it is, and leave Developer mode on.
-
-A computer still on 1.3.42 or earlier has no button yet: replace the folder's contents by hand once, then press the reload arrow on its card in `chrome://extensions`. The same applies if an update ever leaves the extension unable to start.
-
-### Publishing an extension update
-
-The button installs whatever the backend was last given. After changing the extension, raise `version` in its `manifest.json`, then run this from the backend repo before `clasp push`:
-
-```
-node tools/pack-extension.js
-clasp push        (from appscript/)
-```
-
-and deploy a new version (step 7). The script expects `jobverse-extension` next to the backend repo, or takes its path as an argument. A file added to the extension outside `content/` must be added to the list in the script. Anyone who can edit the Apps Script project can change what staff computers run, so keep that access tight.
+To update the extension later: replace the folder's contents with the new version, then press the reload arrow on its card in `chrome://extensions`.
 
 ## 10. For each candidate
 
@@ -184,9 +171,9 @@ As each candidate is added (through the form, or in the console):
 Every Jobverse update has to be pushed to the client's script, then deployed as a new version (step 7). Pick one:
 
 - **The client gives the Jobverse developer access.** Add the developer's Google account as an **Editor** of the Apps Script project. Updates go to both installs the same day.
-- **The client updates it on a schedule.** Run `node tools/pack-extension.js` against the new extension code, repeat step 2's `clasp push -f`, then step 7's *New version*.
+- **The client updates it on a schedule.** Repeat step 2's `clasp push -f` from the new code, then step 7's *New version*.
 
-Extension updates then reach staff through the **Update** button (step 9).
+Extension updates are the same for everyone: replace the folder and press reload (step 9).
 
 ## If something goes wrong
 

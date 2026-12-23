@@ -117,9 +117,7 @@ function doPost(e) {
       nhsSearchQueue: apiNHSSearchQueue_,
       staffLogCheck: apiStaffLogCheck_,
       confirmation: apiConfirmation_,
-      saveNHSSearchResults: apiSaveNHSSearchResults_,
-      extensionVersion: apiExtensionVersion_,
-      extensionBundle: apiExtensionBundle_
+      saveNHSSearchResults: apiSaveNHSSearchResults_
     };
     if (!handlers[req.action]) throw new Error('Unknown action: ' + req.action);
     out = { ok: true, data: handlers[req.action](req) };
@@ -130,24 +128,6 @@ function doPost(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }
  
-/* ----------------------------- extension update -------------------------- */
-
-/** The packed extension (tools/pack-extension.js), or null when none was pushed. */
-function packedExtension_() {
-  return typeof extensionBundle_ === 'function' ? extensionBundle_() : null;
-}
-
-function apiExtensionVersion_() {
-  var b = packedExtension_();
-  return { version: b ? b.version : '' };
-}
-
-function apiExtensionBundle_() {
-  var b = packedExtension_();
-  if (!b) throw new Error('No extension update has been published yet.');
-  return b;
-}
-
 /* --------------------------- extension handlers -------------------------- */
  
 function apiListCandidates_(req) {
