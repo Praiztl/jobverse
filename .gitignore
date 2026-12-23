@@ -4,3 +4,6 @@ node_modules/
 *.log
 downloads/
 .DS_Store
+
+# Packed copy of the private extension (tools/pack-extension.js)
+appscript/ExtensionBundle.js
