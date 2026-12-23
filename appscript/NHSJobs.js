@@ -114,7 +114,7 @@ function nhsSearchCriteria_(cand, given) {
   c.abroad = typed.abroad;
   c.locations = typed.places;
   if (!c.locations.length && !typed.anywhere) {
-    var pref = nhsPlaces_(splitList_(cand.PreferredLocations).slice(0, 3));
+    var pref = nhsPlaces_(candidatePlaces_(cand).slice(0, 3));
     c.locations = pref.places;
     pref.abroad.forEach(function (a) { if (c.abroad.indexOf(a) === -1) c.abroad.push(a); });
   }
@@ -330,7 +330,7 @@ function dashFindNHSJobs(key, candidateId, criteria, save) {
     logActivity_(dashActor_(), 'nhs_search_saved', 'candidate', candidateId, JSON.stringify(clean).slice(0, 300));
   }
   var e = requestNHSSearch_(candidateId, clean, dashActor_());
-  var who = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'PreferredRoles', 'PreferredLocations', 'NHSSearch']);
+  var who = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'PreferredRoles', 'Location', 'PreferredLocations', 'NHSSearch']);
   return { queued: true, id: e.id, note: who ? nhsAbroadNote_(nhsSearchCriteria_(who, clean).abroad) : '', extensionSeen: Number(PropertiesService.getScriptProperties().getProperty(AGENT_SEEN_PREFIX_ + 'extension') || 0) };
 }
 

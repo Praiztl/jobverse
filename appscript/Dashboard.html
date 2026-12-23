@@ -668,7 +668,7 @@ function extOutdated(userId){ const v = extVersionOf(userId); return !!v && !!D.
 
 /** Staff and admins: their own queue, run by their own Chrome. Teammates' jobs are counted separately. */
 function myRunBar(){
-  return (D.aiOutage ? `<div class="runbar off"><span class="dot bad"></span><b>The AI is unavailable</b><span>· ${esc(D.aiOutage.reason)} Queued jobs wait until it works again.</span></div>` : '') + (extOutdated(ME.id) ? `<div class="runbar off"><span class="dot bad"></span><b>Your Chrome extension is out of date</b><span>· you have v${esc(extVersionOf(ME.id))}, the current one is v${esc(D.extensionVersion)}. Pull the latest from the repo, then press the reload arrow on Jobverse in chrome://extensions.</span></div>` : '') + myRunBarInner();
+  return (D.aiOutage ? `<div class="runbar off"><span class="dot bad"></span><b>The AI is unavailable</b><span>· ${esc(D.aiOutage.reason)} Queued jobs wait until it works again.</span></div>` : '') + (extOutdated(ME.id) ? `<div class="runbar off"><span class="dot bad"></span><b>Your Chrome extension is out of date</b><span>· the Chrome last using your link runs v${esc(extVersionOf(ME.id))}, the current one is v${esc(D.extensionVersion)}. Get the latest copy (git pull, or Download ZIP from GitHub and copy the files over the SAME folder Chrome loaded Jobverse from), then press the reload arrow on Jobverse in chrome:\/\/extensions and open the extension once.</span></div>` : '') + myRunBarInner();
 }
 function myRunBarInner(){
   const run = agentState('autorun', ME.id), x = agentState('extension', ME.id);
@@ -851,7 +851,7 @@ const CAND_FIELDS = [
   ['ApplicationEmail', 'Application email', 'Used on every application; replies and site emails go here, and it forwards to the Jobverse Gmail'],
   ['Phone', 'Phone', 'With the country code, e.g. +234 803 000 0000'],
   ['Address', 'Home address', 'Street, town/city, state, country - and the postcode if there is one. Forms ask for these parts separately'],
-  ['Location', 'Where to search for jobs', 'Used by Find jobs. Never put on a form as an address'],
+  ['Location', 'Where to search for jobs', 'Find jobs searches here (comma separated). Never put on a form as an address'],
   ['PreferredRoles', 'Preferred roles', 'Comma separated. The first one is what Find jobs searches for'],
   ['PreferredLocations', 'Preferred work locations', 'Comma separated places they would work'],
   ['LinkedIn', 'LinkedIn profile', 'Many forms require it'],
@@ -874,7 +874,10 @@ async function editCandidate(id){
   let c;
   try { c = await rpc('dashCandidateDetails', id); } catch(e){ fail(e); return; }
   const canEdit = can('work');
-  const body = `<div style="max-height:60vh;overflow:auto;padding-right:4px">` + CAND_FIELDS.map(([k, label, hint]) => k === '#'
+  const cvBox = canEdit ? `<h3 style="margin:0 0 4px">CV</h3><input type="file" id="cvFile" accept=".pdf,.doc,.docx,.txt">
+    <button class="btn ghost tiny" id="cvBtn" onclick="uploadCV('${id}')">Upload new CV</button>
+    <div class="mut small" id="cvMsg" style="margin-bottom:14px">Replaces the CV from the intake form. New documents are written from it.</div>` : '';
+  const body = `<div style="max-height:60vh;overflow:auto;padding-right:4px">` + cvBox + CAND_FIELDS.map(([k, label, hint]) => k === '#'
     ? `<h3 style="margin:18px 0 2px">${esc(label)}</h3><div class="mut small" style="margin-bottom:6px">${esc(hint)}</div>` :
     `<label for="cf_${k}">${label}</label>` +
     (k === 'Address' ? `<textarea id="cf_${k}" style="min-height:60px" ${canEdit ? '' : 'readonly'}>${esc(c[k] || '')}</textarea>`
@@ -885,7 +888,33 @@ async function editCandidate(id){
   if(!r || !canEdit) return;
   const changed = Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== String(c[k] || '')));
   if(!Object.keys(changed).length){ toast('Nothing changed'); return; }
-  rpc('dashSaveCandidateDetails', id, changed).then(() => { delete NHS.setup[id]; toast('Saved'); load(); }).catch(fail);
+  rpc('dashSaveCandidateDetails', id, changed).then(r => {
+    delete NHS.setup[id];
+    toast(r && r.moved ? 'Saved. Press Find new jobs to search the new location - jobs found earlier stay in the list' : 'Saved');
+    load();
+  }).catch(fail);
+}
+
+/** Sends the chosen file as the candidate's new CV (Api.js dashReplaceCV). */
+function uploadCV(id){
+  const input = document.getElementById('cvFile'), msg = document.getElementById('cvMsg'), btn = document.getElementById('cvBtn');
+  const file = input.files[0];
+  if(!file){ toast('Choose the new CV file first', true); return; }
+  if(file.size > 10 * 1024 * 1024){ toast('That file is over 10 MB', true); return; }
+  const say = text => { if(msg.isConnected) msg.textContent = text; };
+  btn.disabled = true;
+  say('Uploading and reading the new CV - about a minute…');
+  const reader = new FileReader();
+  reader.onload = () => rpc('dashReplaceCV', id, { name: file.name, base64: String(reader.result).split(',')[1] || '' })
+    .then(r => {
+      const done = 'New CV saved.' +
+        (r.rewriting ? ' Writing new documents for ' + r.rewriting + ' application(s) waiting for approval - check them before approving.' : '') +
+        (r.approved ? ' ' + r.approved + ' already approved application(s) will still go with the earlier CV.' : '');
+      say(done); toast(done); load();
+    })
+    .catch(e => { say(''); fail(e); })
+    .finally(() => { btn.disabled = false; });
+  reader.readAsDataURL(file);
 }
 
 function dismissDocs(encodedKey){
@@ -2253,7 +2282,7 @@ async function updateDoc(appId, kind){
   const label = DOC_KINDS[kind].label;
   const r = await dialog({ title: 'Update the ' + label, ok: 'Write the new ' + label,
     body: `<b>${esc(a.company)}</b> - ${esc(a.title)} for ${esc(candName(a.cand))}. A new version is written from what you say here, keeping everything else, and the Reviewer Agent checks it again.` +
-      (a.status === 'Awaiting Review' ? ' When you approve, the form is filled again with the new file, so anything typed by hand in the open tab has to be redone.' : '') +
+      (a.status === 'Awaiting Review' ? ' The tab holding the filled form swaps in the new file within a minute. If the site will not let it, the form is filled again when you approve.' : '') +
       `<label for="dlgKw" style="margin-top:10px">Keywords to add (optional)</label><input id="dlgKw" placeholder="e.g. Python, stakeholder management">
        <div class="mut small" style="margin-top:4px">Used exactly as typed, so only add what is true of the candidate.</div>`,
     input: 'What should change? (optional)', placeholder: 'e.g. Lead with the NHS experience. Say "project manager", not "coordinator".',

@@ -98,9 +98,8 @@ function searchProspects_(candidateId) {
   var enabledSources = (getConfig_('PROSPECT_SOURCES') || 'adzuna,reed,jsearch,nhs,workable,myjobmag')
     .split(',').map(function (s) { return s.trim().toLowerCase(); });
 
-  var locations = (cand.PreferredLocations || '')
-    .split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-  if (!locations.length) locations = [''];
+  var places = candidatePlaces_(cand);
+  var locations = places.length ? places : [''];
 
   var allResults = [];
   var sourceErrors = [];
@@ -112,8 +111,14 @@ function searchProspects_(candidateId) {
   // Loop over every role × location combination, then sources searched once per run.
   roles.forEach(function (what) {
     enabledSources.forEach(function (key) {
-      if (PROSPECT_SOURCES_[key]) locations.forEach(function (where) { run(PROSPECT_SOURCES_[key], what, where); });
-      else if (PROSPECT_SOURCES_ONCE_[key]) run(PROSPECT_SOURCES_ONCE_[key], what, '');
+      if (PROSPECT_SOURCES_[key]) locations.forEach(function (where) {
+        // Reed only lists UK jobs: asked about anywhere else it answers with UK ones
+        if (key === 'reed' && knownCountry_(where) && knownCountry_(where) !== 'gb') return;
+        run(PROSPECT_SOURCES_[key], what, where);
+      });
+      else if (PROSPECT_SOURCES_ONCE_[key]) {
+        if (sourceFitsPlaces_(key, places, wantsRemote)) run(PROSPECT_SOURCES_ONCE_[key], what, '');
+      }
       else if (key) sourceErrors.push('Unknown source "' + key + '" in PROSPECT_SOURCES');
     });
   });
@@ -182,6 +187,35 @@ function searchProspects_(candidateId) {
     (aiFiltered ? ' (' + aiFiltered + ' filtered out as poor matches)' : '') +
     (closedOnBoard ? ' (' + closedOnBoard + ' already closed on the job board)' : ''));
   return { found: allResults.length, added: added, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
+}
+
+var COUNTRY_ONLY_ = /^(uk|united kingdom|great britain|britain|england|nigeria|canada|ireland|usa|united states|australia|germany|netherlands|uae|united arab emirates|south africa|ghana|kenya|india)$/i;
+
+/**
+ * Where this candidate's jobs are searched: "Where to search for jobs" (Location), else their
+ * preferred work locations. A country written after a town ("Leeds, UK") only says which Leeds,
+ * so it isn't searched on its own - that would bring in the whole country.
+ */
+function candidatePlaces_(cand) {
+  var list = String(cand.Location || '').trim() || String(cand.PreferredLocations || '');
+  var places = list.split(/[,;\/|\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  return places.filter(function (p) {
+    if (!COUNTRY_ONLY_.test(p)) return true;
+    var code = knownCountry_(p);
+    return !places.some(function (q) {
+      if (COUNTRY_ONLY_.test(q) || /^(remote|anywhere|worldwide|hybrid)$/i.test(q)) return false;
+      var other = knownCountry_(q);
+      return !other || other === code;
+    });
+  });
+}
+
+/** Sources with no location search are only asked when everything they list can suit the candidate. */
+function sourceFitsPlaces_(key, places, wantsRemote) {
+  if (!places.length || places.some(function (p) { return /anywhere|worldwide/i.test(p); })) return true;
+  if (key === 'remotive') return wantsRemote || places.some(function (p) { return /remote/i.test(p); });
+  var country = { jobbank: 'ca', myjobmag: 'ng' }[key];
+  return !country || places.some(function (p) { return knownCountry_(p) === country; });
 }
 
 /**
@@ -406,11 +440,17 @@ var JSEARCH_PLACES_ = {
  * The country to search JSearch in for a location. Unknown or blank places use
  * JSEARCH_COUNTRY from Config, else the first ADZUNA_COUNTRY, else gb.
  */
-function jsearchCountry_(where) {
+function knownCountry_(where) {
   var w = ' ' + String(where || '').toLowerCase().replace(/[^a-z]+/g, ' ') + ' ';
   for (var cc in JSEARCH_PLACES_) {
     if (JSEARCH_PLACES_[cc].some(function (p) { return w.indexOf(' ' + p + ' ') > -1; })) return cc;
   }
+  return '';
+}
+
+function jsearchCountry_(where) {
+  var known = knownCountry_(where);
+  if (known) return known;
   var fallback = (getConfig_('JSEARCH_COUNTRY') || getConfig_('ADZUNA_COUNTRY') || 'gb').split(',')[0].trim().toLowerCase();
   return fallback === 'uk' ? 'gb' : (fallback || 'gb');
 }

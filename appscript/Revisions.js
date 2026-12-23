@@ -27,6 +27,9 @@
  * one every Chrome needs to claim a queued job.
  */
 
+/** The note on a rewrite asked for because the candidate sent a new CV (dashReplaceCV). */
+var NEW_CV_NOTE_ = 'The candidate sent a new CV. Write this from the new CV and profile.';
+
 var REVISABLE_DOCS_ = {
   CV: { sheet: 'CVVersions', idField: 'VersionID' },
   CoverLetter: { sheet: 'CoverLetters', idField: 'LetterID' },
@@ -114,7 +117,7 @@ function reviseOne_(taskId) {
   try {
     var docTab = REVISABLE_DOCS_[t.Type];
     var prev = findRow_(docTab.sheet, docTab.idField, t.RefID);
-    var revision = { notes: t.Notes || '', findings: t.AIFindings || '', previousText: currentDocText_(prev) };
+    var revision = { notes: t.Notes || '', findings: t.AIFindings || '', previousText: t.Notes === NEW_CV_NOTE_ ? '' : currentDocText_(prev) };
     var tone = prev ? prev.ToneProfile : '';
     var revisedId;
     if (t.Type === 'CV') revisedId = runResumeBuilder_(t.CandidateID, t.JobID, tone, revision);

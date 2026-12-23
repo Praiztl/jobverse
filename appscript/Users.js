@@ -94,7 +94,7 @@ var CALLER_ = null, CALLER_EXT_ = '';
 
 // The extension version in the repo's main branch. Bump with manifest.json, so the console can tell
 // people whose Chrome runs an older copy to update it.
-var CURRENT_EXTENSION_VERSION_ = '1.3.32';
+var CURRENT_EXTENSION_VERSION_ = '1.3.42';
 
 function setCaller_(userKey, ext) {
   CALLER_ = null;
@@ -117,6 +117,21 @@ function setCaller_(userKey, ext) {
     throw new Error('The sign-in link saved in the Jobverse extension no longer works. ' +
     'Paste your current console link into the extension\'s Connection settings (ask an admin for a new one).');
   }
+  noteExtensionVersion_();
+}
+
+/**
+ * Which version this person's Chrome runs, so the console can say when it's out of date. Noted on
+ * every request, so the warning goes as soon as an updated copy is first used (opening its popup).
+ */
+function noteExtensionVersion_() {
+  if (!CALLER_ || !CALLER_EXT_) return;
+  try {
+    var props = PropertiesService.getScriptProperties(), key = AGENT_SEEN_PREFIX_ + 'ext|' + CALLER_.id;
+    if (props.getProperty(key) === CALLER_EXT_) return;
+    props.setProperty(key, CALLER_EXT_);
+    dashTouch_();
+  } catch (ignored) {} // never worth failing a request over
 }
 
 function callerId_() { return CALLER_ ? CALLER_.id : ''; }

@@ -169,9 +169,9 @@ function apiGetCandidatePayload_(req) {
 function apiAnalyseJob_(req) {
   var jobId = analysedJobId_(req.candidateId, req.jobUrl) || runJobAnalyst_(req.candidateId, req.jobUrl, req.jdText, req.ats);
   var job = findRow_('Jobs', 'JobID', jobId);
-  var cv = latestDocForJob_('CVVersions', jobId) ||
+  var cv = currentDocForJob_('CVVersions', jobId, req.candidateId) ||
     findRow_('CVVersions', 'VersionID', runResumeBuilder_(req.candidateId, jobId, req.tone));
-  var letter = latestDocForJob_('CoverLetters', jobId) ||
+  var letter = currentDocForJob_('CoverLetters', jobId, req.candidateId) ||
     findRow_('CoverLetters', 'LetterID', runCoverLetterBuilder_(req.candidateId, jobId, req.tone));
 
   return {
@@ -198,8 +198,17 @@ function analysedJobId_(candidateId, jobUrl) {
 
 /** Newest CV version / cover letter written for a job, or null. Revisions are newer rows, so they win. */
 function latestDocForJob_(sheetName, jobId) {
-  var rows = readRows_(sheetName, ['JobID', 'DocURL']).filter(function (r) { return r.JobID === jobId && r.DocURL; });
+  var rows = readRows_(sheetName, ['JobID', 'DocURL', 'CreatedAt']).filter(function (r) { return r.JobID === jobId && r.DocURL; });
   return rows.length ? rows[rows.length - 1] : null;
+}
+
+/** latestDocForJob_, but null when it was written from a CV the candidate has since replaced. */
+function currentDocForJob_(sheetName, jobId, candidateId) {
+  var doc = latestDocForJob_(sheetName, jobId);
+  if (!doc) return null;
+  var cand = findRow_('Candidates', 'CandidateID', candidateId, ['CVUpdatedAt']);
+  var replaced = cand ? toEpochMs_(cand.CVUpdatedAt) : 0;
+  return replaced && toEpochMs_(doc.CreatedAt) < replaced ? null : doc;
 }
 
 /*
@@ -218,14 +227,14 @@ function apiAnalyseJobPosting_(req) {
 }
 
 function apiBuildTailoredCV_(req) {
-  var existing = latestDocForJob_('CVVersions', req.jobId);
+  var existing = currentDocForJob_('CVVersions', req.jobId, req.candidateId);
   if (existing) return { cvUrl: existing.DocURL };
   var cvId = runResumeBuilder_(req.candidateId, req.jobId, req.tone, null, !!req.deferReview);
   return { cvUrl: findRow_('CVVersions', 'VersionID', cvId).DocURL, versionId: cvId };
 }
 
 function apiBuildCoverLetter_(req) {
-  var existing = latestDocForJob_('CoverLetters', req.jobId);
+  var existing = currentDocForJob_('CoverLetters', req.jobId, req.candidateId);
   if (existing) return { letterUrl: existing.DocURL };
   var letterId = runCoverLetterBuilder_(req.candidateId, req.jobId, req.tone, null, !!req.deferReview);
   return { letterUrl: findRow_('CoverLetters', 'LetterID', letterId).DocURL, letterId: letterId };
@@ -751,9 +760,11 @@ function apiApprovedAnswers_(req) {
 }
 
 /**
- * Polled by the tab waiting for a decision. On approval, req.cvUrl and
- * req.letterUrl (what that tab attached) are compared with the job's documents
- * now: `docsChanged` tells it the form holds an old file and must not be sent.
+ * Polled by the tab waiting for a decision. req.cvUrl and req.letterUrl (what that
+ * tab attached, and req.docsSince, when) are compared with the job's documents now.
+ * While it waits (req.lookForDocs), `newDocs` gives it newer ones to put into the
+ * form. On approval, `docsChanged` tells it the form holds an old file and must not
+ * be sent as it is.
  */
 function apiCheckApproval_(req) {
   var t = findRow_('ReviewQueue', 'TaskID', req.taskId, ['Status', 'Decision', 'Notes', 'JobID', 'CreatedAt', 'PersonAnswers', 'PersonAnswersAt']);
@@ -766,22 +777,36 @@ function apiCheckApproval_(req) {
     out.personAnswersAt = answersAt;
     out.personAnswers = Object.keys(given).map(function (label) { return { label: label, value: given[label] }; });
   }
-  if (t.Status === 'Decided' && t.Decision === 'approve' && req.checkDocs && t.JobID) {
-    out.docsChanged = docsChangedSince_(t.JobID, toEpochMs_(t.CreatedAt), req.cvUrl, req.letterUrl);
+  var approved = t.Status === 'Decided' && t.Decision === 'approve';
+  if (req.checkDocs && t.JobID && (approved || (req.lookForDocs && t.Status === 'Awaiting Human'))) {
+    // Taken before the documents are read, so an edit made meanwhile is seen next time
+    var at = Date.now();
+    var since = Number(req.docsSince) || toEpochMs_(t.CreatedAt) + 60000;
+    // While waiting, a document still being typed in is left until it has been quiet for a bit
+    var changed = changedDocs_(t.JobID, since, req.cvUrl, req.letterUrl, approved ? 0 : 30000);
+    if (Object.keys(changed).length) { changed.at = at; out.newDocs = changed; }
+    if (approved) out.docsChanged = !!out.newDocs;
   }
   return out;
 }
 
-/** True if the job's newest CV or letter isn't the one given, or was edited in Google Docs after `sinceMs`. */
-function docsChangedSince_(jobId, sinceMs, cvUrl, letterUrl) {
-  return [[latestDocForJob_('CVVersions', jobId), cvUrl], [latestDocForJob_('CoverLetters', jobId), letterUrl]].some(function (pair) {
-    var latest = pair[0], attached = extractDocId_(pair[1]);
-    if (!latest) return false;
+/**
+ * { cvUrl, letterUrl } - only those where the job's newest document isn't the one given, or was
+ * edited in Google Docs after `sinceMs` (and not within the last `quietMs`).
+ */
+function changedDocs_(jobId, sinceMs, cvUrl, letterUrl, quietMs) {
+  var out = {};
+  [['cvUrl', 'CVVersions', cvUrl], ['letterUrl', 'CoverLetters', letterUrl]].forEach(function (d) {
+    var latest = latestDocForJob_(d[1], jobId), attached = extractDocId_(d[2]);
+    if (!latest) return;
     var id = extractDocId_(latest.DocURL);
-    if (attached && id !== attached) return true;
-    try { return DriveApp.getFileById(id).getLastUpdated().getTime() > sinceMs + 60000; }
-    catch (e) { return false; } // can't tell: never hold an approved application up over it
+    if (attached && id !== attached) { out[d[0]] = latest.DocURL; return; }
+    try {
+      var edited = DriveApp.getFileById(id).getLastUpdated().getTime();
+      if (edited > sinceMs && Date.now() - edited >= quietMs) out[d[0]] = latest.DocURL;
+    } catch (e) {} // can't tell: never hold an approved application up over it
   });
+  return out;
 }
 
 /**
@@ -2343,9 +2368,6 @@ function noteAgentSeen_(agent) {
     var last = Number(props.getProperty(k) || 0);
     if (Date.now() - last > 60000) props.setProperty(k, String(Date.now())); // spares the property quota
   });
-  // Which extension version this person's Chrome runs, so the console can say when it's out of date
-  var verKey = AGENT_SEEN_PREFIX_ + 'ext|' + callerId_();
-  if (callerId_() && CALLER_EXT_ && props.getProperty(verKey) !== CALLER_EXT_) props.setProperty(verKey, CALLER_EXT_);
 }
 
 /** { userId: { extension: ms, autorun: ms } } from the per-person heartbeats. */
@@ -2487,7 +2509,7 @@ function dashCandidateDetails(key, candidateId) {
 function dashSaveCandidateDetails(key, candidateId, fields) {
   requireDashAccess_(key, 'work');
   ensureColumns_('Candidates', ['NHSImmigrationStatus']);
-  var c = findRow_('Candidates', 'CandidateID', candidateId, CANDIDATE_EDITABLE_);
+  var c = findRow_('Candidates', 'CandidateID', candidateId, CANDIDATE_EDITABLE_.concat(['NHSSearch']));
   if (!c) throw new Error('Candidate not found');
   var patch = {}, changes = [];
   Object.keys(fields || {}).forEach(function (k) {
@@ -2499,9 +2521,119 @@ function dashSaveCandidateDetails(key, candidateId, fields) {
     changes.push(k);
   });
   if (!changes.length) return { saved: 0 };
+  // The form fills both location fields from one answer: changing one moves the other while they still match
+  [['Location', 'PreferredLocations'], ['PreferredLocations', 'Location']].forEach(function (pair) {
+    if (patch[pair[0]] !== undefined && patch[pair[1]] === undefined && String(c[pair[1]] || '') === String(c[pair[0]] || '')) {
+      patch[pair[1]] = patch[pair[0]];
+    }
+  });
+  var moved = patch.Location !== undefined || patch.PreferredLocations !== undefined;
+  // A saved NHS search keeps its own places, which would go on searching the old ones
+  if (moved && c.NHSSearch) {
+    try {
+      var search = JSON.parse(c.NHSSearch);
+      search.locations = [];
+      patch.NHSSearch = JSON.stringify(search);
+    } catch (ignored) {}
+  }
   updateRow_('Candidates', c._row, patch);
   logActivity_(dashActor_(), 'candidate_details_updated', 'candidate', candidateId, changes.join(', '));
-  return { saved: changes.length };
+  return { saved: changes.length, moved: moved };
+}
+
+/* ------------------------------- a new CV ------------------------------- */
+
+var CV_TYPES_ = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  txt: 'text/plain'
+};
+
+/**
+ * A client's updated CV, uploaded from Candidates > Details. It replaces the one from the intake
+ * form: the profile is rebuilt from it, documents written from the old one are not reused, and
+ * applications waiting for approval get a new CV and cover letter (which the tab holding each
+ * filled form then swaps in). file: { name, base64 }.
+ */
+function dashReplaceCV(key, candidateId, file) {
+  requireDashAccess_(key, 'work');
+  var cand = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'FullName', 'DriveFolderID']);
+  if (!cand) throw new Error('Candidate not found');
+  var name = String((file && file.name) || '').trim();
+  var ext = (name.match(/\.([a-z0-9]+)$/i) || [])[1];
+  var type = CV_TYPES_[String(ext || '').toLowerCase()];
+  if (!type) throw new Error('Upload the CV as a PDF, Word (.doc, .docx) or text file');
+  var bytes = Utilities.base64Decode(String(file.base64 || ''));
+  if (!bytes.length) throw new Error('That file is empty');
+  if (bytes.length > 10 * 1024 * 1024) throw new Error('That file is over 10 MB');
+
+  var folder;
+  try { folder = DriveApp.getFolderById(cand.DriveFolderID); }
+  catch (e) {
+    folder = DriveApp.getFolderById(getConfig_('ROOT_FOLDER_ID')).getFoldersByName('Candidates').next()
+      .createFolder(((cand.FullName || 'Unnamed') + ' ' + candidateId).trim());
+    ensureColumns_('Candidates', ['DriveFolderID']);
+    updateRow_('Candidates', cand._row, { DriveFolderID: folder.getId() });
+  }
+  var saved = folder.createFile(Utilities.newBlob(bytes, type, name));
+  // Read before anything is changed: a file with no text in it must not take over from a good one
+  var text = '';
+  try { text = extractFileText_(saved.getId()); } catch (e) { logActivity_('system', 'cv_text_unavailable', 'candidate', candidateId, e.message); }
+  if (text.trim().length < 100) {
+    saved.setTrashed(true);
+    throw new Error('No text could be read from that file, so the old CV is kept. Try a PDF or Word copy.');
+  }
+
+  ensureColumns_('Candidates', ['CVUpdatedAt']);
+  updateRow_('Candidates', cand._row, { CVFileID: saved.getId(), CVUpdatedAt: new Date(), AIProfileJSON: '' });
+  logActivity_(dashActor_(), 'cv_replaced', 'candidate', candidateId, name);
+  var profiled = true;
+  try { runResumeAnalyst_(candidateId); }
+  catch (e) { profiled = false; logActivity_('system', 'profile_error', 'candidate', candidateId, e.message); } // rebuilt before the next CV
+
+  var queued = queueNewCVRewrites_(candidateId, dashActor_());
+  dashTouch_();
+  return { profiled: profiled, rewriting: queued.rewriting, approved: queued.approved };
+}
+
+/** New CVs and letters for this candidate's applications still waiting for approval. */
+function queueNewCVRewrites_(candidateId, who) {
+  var apps = readRows_('Applications', ['ApplicationID', 'CandidateID', 'JobID', 'Company', 'JobTitle', 'Status'])
+    .filter(function (a) { return a.CandidateID === candidateId; });
+  var waiting = apps.filter(function (a) { return a.Status === 'Awaiting Review' && a.JobID; });
+  var approved = apps.filter(function (a) { return /^Approved - /.test(String(a.Status)); }).length;
+  if (!waiting.length) return { rewriting: 0, approved: approved };
+
+  var queued = {}, lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    ensureColumns_('ReviewQueue', ['RevisedAs']);
+    var rows = readRows_('ReviewQueue', ['TaskID', 'Type', 'JobID', 'Status', 'Decision', 'RevisedAs']);
+    var now = new Date();
+    ['CV', 'CoverLetter'].forEach(function (type) {
+      var tab = REVISABLE_DOCS_[type];
+      var versions = readRows_(tab.sheet, [tab.idField, 'JobID', 'DocURL']);
+      waiting.forEach(function (app) {
+        var doc = versions.filter(function (v) { return v.JobID === app.JobID && v.DocURL; }).pop();
+        if (!doc) return;
+        var mine = rows.filter(function (t) { return t.Type === type && t.JobID === app.JobID; });
+        setColumnForRows_('ReviewQueue', 'Status',
+          mine.filter(function (t) { return t.Status === 'Awaiting Human'; }).map(function (t) { return t._row; }), 'Superseded');
+        appendObject_('ReviewQueue', {
+          TaskID: newId_('REV'), CreatedAt: now, Type: type, CandidateID: candidateId, JobID: app.JobID, RefID: doc[tab.idField],
+          Summary: app.Company + ' - ' + app.JobTitle, Status: 'Decided', Reviewer: who, DecidedAt: now,
+          Decision: 'revise', Notes: NEW_CV_NOTE_, RevisedAs: ''
+        });
+        queued[app.ApplicationID] = true;
+      });
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  var n = Object.keys(queued).length;
+  if (n) scheduleRevisions_();
+  return { rewriting: n, approved: approved };
 }
 
 /** "nil", "N/A", "none", "-" and the like: what a profile says when it has no value. */
