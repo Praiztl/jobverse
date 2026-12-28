@@ -2271,6 +2271,32 @@ function dashDropApplication(key, applicationId) {
 }
 
 /**
+ * "Allow again": a dropped application, or one recorded as submitted that never reached the
+ * employer, stops counting as applied. Nothing is queued: the job goes back to Find jobs as
+ * Found, and a person presses Apply there.
+ */
+function dashAllowAgain(key, applicationId) {
+  requireDashAccess_(key, 'work');
+  var app = findRow_('Applications', 'ApplicationID', applicationId, ['Status', 'Company', 'CandidateID', 'JobURL']);
+  if (!app) throw new Error('Application not found');
+  if (app.Status !== 'Dropped' && app.Status !== 'Submitted') return { already: true, status: app.Status };
+  updateRow_('Applications', app._row, { Status: 'Reset' });
+  // A follow-up for an application that never arrived has nothing to chase
+  readRows_('FollowUps', ['ApplicationID', 'Status']).forEach(function (f) {
+    if (f.ApplicationID === applicationId && f.Status === 'Pending') updateRow_('FollowUps', f._row, { Status: 'Done' });
+  });
+  var link = app.JobURL ? normaliseJobKey_(app.JobURL) : '', listed = 0;
+  readRows_('Prospects', ['CandidateID', 'JobURL', 'ApplyURL', 'Status']).forEach(function (p) {
+    if (!link || p.CandidateID !== app.CandidateID || p.Status === 'Queued') return;
+    if (![p.JobURL, p.ApplyURL].some(function (u) { return u && normaliseJobKey_(u) === link; })) return;
+    updateRow_('Prospects', p._row, { Status: 'Found', Notes: 'Allowed again after application ' + applicationId });
+    listed++;
+  });
+  logActivity_(dashActor_(), 'application_allowed_again', 'application', applicationId, app.Company + ' (was ' + app.Status + ')');
+  return { allowed: true, listed: listed };
+}
+
+/**
  * A person checked the employer's site and the application did go through -
  * for ones stuck at "Approved - ..." or flagged "Submit Unconfirmed". Recorded
  * like any other submission, follow-up included.
@@ -2392,7 +2418,7 @@ function agentsByUser_(props) {
  */
 function countsAsApplication_(status) {
   // 'Error' is the older spelling of Failed (the console shows both as Failed): never sent either
-  return status !== 'Failed' && status !== 'Error' && status !== 'Retried';
+  return status !== 'Failed' && status !== 'Error' && status !== 'Retried' && status !== 'Reset';
 }
 
 /** A sheet date cell as yyyy-MM-dd in the script's time zone, or '' if blank/unreadable. */

@@ -56,7 +56,7 @@ function reportJobs_(apps) {
   apps.slice().sort(function (a, b) { return toEpochMs_(a.CreatedAt) - toEpochMs_(b.CreatedAt); }).forEach(function (a) {
     var key = a.CandidateID + '|' + (prospectJobKey_(a.Company, a.JobTitle) || normaliseJobKey_(a.JobURL, a.Company, a.JobTitle));
     var job = jobs[key] || (jobs[key] = { candidateId: a.CandidateID, startedMs: toEpochMs_(a.CreatedAt), latest: a, sent: null });
-    if (a.Status !== 'Retried') job.latest = a;
+    if (a.Status !== 'Retried' && a.Status !== 'Reset') job.latest = a;
     // SubmittedAt is only ever written when the employer got it, so it counts even if the
     // status was later overwritten (a page after the submission re-requesting review, a late decision)
     if (a.Status === 'Submitted' || toEpochMs_(a.SubmittedAt)) job.sent = a;

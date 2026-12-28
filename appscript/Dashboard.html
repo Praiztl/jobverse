@@ -459,7 +459,8 @@ const APP_STATUS = {
   'Dropped':               { label: 'Sent back - dropped', cls: 'c-mut', group: 'closed' },
   'Failed':                { label: 'Failed', cls: 'c-fail', group: 'attention' },
   'Error':                 { label: 'Failed', cls: 'c-fail', group: 'attention' },
-  'Retried':               { label: 'Re-queued', cls: 'c-mut', group: 'closed' }
+  'Retried':               { label: 'Re-queued', cls: 'c-mut', group: 'closed' },
+  'Reset':                 { label: 'Allowed again', cls: 'c-mut', group: 'closed' }
 };
 
 function appInfo(a){
@@ -1050,6 +1051,7 @@ function appRowHtml(a){
       ${canRetrySubmit(a, s) ? `<button class="btn primary tiny" ${revising ? 'disabled title="Wait for the new version"' : ''} onclick="retrySubmit('${a.id}')" title="Fill the form again and submit it - it was already approved">Retry submit</button>` : ''}
       ${canRetry ? `<button class="btn ghost tiny" ${revising ? 'disabled title="Wait for the new version"' : ''} onclick="retryApp('${a.id}')" title="Start over: a fresh form fill that comes back for approval">${sentBack ? 'Run again' : 'Retry'}</button>` : ''}
       ${sentBack ? `<button class="btn ghost tiny" onclick="dropApp('${a.id}')">Drop</button>` : ''}
+      ${a.status === 'Dropped' || a.status === 'Submitted' ? `<button class="btn ghost tiny" onclick="allowAgain('${a.id}')" title="Stop counting this as applied, so the job can be applied for again">Allow again</button>` : ''}
     </div></td></tr>` + (extra ? `<tr class="pvrow"><td colspan="6">${extra}</td></tr>` : '');
 }
 
@@ -2336,6 +2338,20 @@ async function dropApp(id){
   const ok = await dialog({ title: 'Drop this application?', ok: 'Drop',
     body: `<b>${esc(a.company)}</b> - ${esc(a.title)} leaves Sent back and moves to Closed. It won't be sent.` });
   if(ok) rpc('dashDropApplication', id).then(() => { toast('Dropped'); load(); }).catch(fail);
+}
+
+async function allowAgain(id){
+  const a = D.applications.find(x => x.id === id);
+  if(!a) return;
+  const warn = a.status === 'Submitted'
+    ? '<p><b>Only do this if the employer never received it.</b> Otherwise they get a second application.</p>' : '';
+  const ok = await dialog({ title: 'Allow applying again?', ok: 'Allow again',
+    body: `${warn}<p><b>${esc(a.company)}</b> - ${esc(a.title)} will no longer count as applied. Nothing is sent: press <b>Apply</b> on it under Find jobs when you are ready.</p>` });
+  if(ok) rpc('dashAllowAgain', id).then(r => {
+    PROS.dirty = true; PROS.at = {};
+    toast(r && r.already ? 'Nothing changed - this application has moved on' : r && r.listed ? 'Allowed. Press Apply on it under Find jobs' : 'Allowed, but it is not on the Find jobs list - start it from the posting with the extension');
+    load();
+  }).catch(fail);
 }
 
 /** A dialog that needs a reason, so whoever picks the job up later knows why it was stopped. */
