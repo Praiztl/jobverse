@@ -468,3 +468,15 @@ function deleteRowsWhere_(name, idField, idValue) {
   rowsToDelete.forEach(function (rowNum) { sh.deleteRow(rowNum); });
   return rowsToDelete.length;
 }
+
+/**
+ * Run this from the Apps Script editor, signed in as the account that owns the script, when sending
+ * says a permission is missing. Google asks for whatever hasn't been granted; tick every box.
+ */
+function authoriseJobverse() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  var list = Gmail.Users.Settings.SendAs.list('me').sendAs || [];
+  Logger.log('All permissions granted. Gmail can send as: ' + list.filter(function (s) {
+    return s.isPrimary || s.verificationStatus === 'accepted';
+  }).map(function (s) { return s.sendAsEmail; }).join(', '));
+}
