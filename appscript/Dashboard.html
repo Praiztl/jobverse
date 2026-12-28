@@ -1104,12 +1104,15 @@ PAGES.prospects = () => {
   const persisted = loadFindJobsCandidate();
   if(F.pCand === undefined) F.pCand = persisted && D.candidates.some(c => c.id === persisted) ? persisted : (D.candidates[0] ? D.candidates[0].id : '');
   const loaded = prospectsReady(F.pCand);
+  // One-off choices belong to the candidate they were typed for, never carried to the next one
+  if(F.sFor !== F.pCand) { F.sFor = F.pCand; F.sPlace = F.sRole = F.sType = F.prosPlace = ''; F.sOpen = false; }
   let rows = D.prospects;
   if(F.pCand) rows = rows.filter(p => p.cand === F.pCand);
   const statuses = uniq(rows.map(p => p.status)).sort();
   if(F.prosStatus) rows = rows.filter(p => p.status === F.prosStatus);
   if(F.prosSector) rows = rows.filter(p => F.prosSector === 'nhs' ? !!p.nhs : !p.nhs);
   if(F.prosQ) rows = rows.filter(p => matches(F.prosQ, p.company, p.title, p.source));
+  if(F.prosPlace) rows = rows.filter(p => matches(F.prosPlace, p.place, p.searchedFor, p.nhs && p.nhs.place));
   if(F.mine) rows = rows.filter(p => isMine(p.queuedBy));
   if(F.prosToday) rows = rows.filter(p => isMine(p.queuedBy) && p.queuedAt >= startOfToday());
   const dir = (F.prosSort || 'newest') === 'oldest' ? 1 : -1;
@@ -1125,6 +1128,16 @@ PAGES.prospects = () => {
         <div class="grow"><label for="pCand">Candidate</label><select id="pCand" onchange="setFindJobsCandidate(this.value)">${candOpts(F.pCand, 'All candidates (in line and running only)')}</select></div>
         <div style="flex:0"><button class="btn primary" id="findJobsBtn" onclick="findJobs()" ${!one ? 'disabled title="Pick a candidate first"' : JOB_SEARCH[F.pCand] ? 'disabled' : ''}>${one && JOB_SEARCH[F.pCand] ? 'Searching…' : 'Find new jobs'}</button></div>
       </div>
+      ${one ? `<details style="margin-top:12px" ${F.sOpen ? 'open' : ''} ontoggle="F.sOpen=this.open">
+        <summary>Search differently this once</summary>
+        <div class="toolbar" style="margin:8px 0 0">
+          <div class="grow"><label for="sPlace">Country or town</label><input id="sPlace" value="${esc(F.sPlace || '')}" placeholder="e.g. Nigeria, or Lagos, Nigeria" oninput="F.sPlace=this.value"></div>
+          <div class="grow"><label for="sRole">Role</label><input id="sRole" value="${esc(F.sRole || '')}" placeholder="Their preferred roles" oninput="F.sRole=this.value"></div>
+          <div><label for="sType">Work type</label><select id="sType" onchange="F.sType=this.value"><option value="">As their profile</option>
+            <option value="remote" ${F.sType === 'remote' ? 'selected' : ''}>Remote only</option><option value="onsite" ${F.sType === 'onsite' ? 'selected' : ''}>On-site or hybrid only</option></select></div>
+        </div>
+        <div class="mut small" style="margin-top:6px">Fill in any of these, then press <b>Find new jobs</b>. It applies to that search only: the profile and the morning search stay as they are. Empty boxes use the profile. "Remote only" keeps only listings that say they are remote. NHS roles have their own page.</div>
+      </details>` : ''}
       <div class="acts" style="margin-top:12px">
         <span class="mut">${one ? (loaded ? `<b style="color:var(--ink)">${ready}</b> found. Apply to the newest:` : `Loading ${esc(candName(F.pCand))}'s found jobs…`) : 'Pick a candidate to see their found jobs and choose some.'}</span>
         ${[5, 10, 20].map(n => `<button class="btn ghost tiny qbtn" onclick="queueAll(${n})" ${one && ready ? '' : 'disabled'}>${n}</button>`).join('')}
@@ -1143,20 +1156,22 @@ PAGES.prospects = () => {
       <div><label>Sort</label><select onchange="setFilter('prosSort',this.value)">
         <option value="newest" ${dir < 0 ? 'selected' : ''}>Newest found first</option><option value="oldest" ${dir > 0 ? 'selected' : ''}>Oldest found first</option></select></div>
       <div class="grow"><label>Search</label><input type="search" placeholder="Company, role or source" value="${esc(F.prosQ || '')}" oninput="setSearch('prosQ',this)"></div>
+      <div><label>Location</label><input type="search" placeholder="Town or country" value="${esc(F.prosPlace || '')}" oninput="setSearch('prosPlace',this)"></div>
       ${mineToggle('Only jobs I queued')}
     </div>
-    <div class="card flush"><div class="tablewrap"><table><tr><th>Found</th>${one ? '' : '<th>Candidate</th>'}<th>Company / role</th><th>Source</th><th>Status</th><th></th></tr>` +
+    <div class="card flush"><div class="tablewrap"><table><tr><th>Found</th>${one ? '' : '<th>Candidate</th>'}<th>Company / role</th><th>Location</th><th>Source</th><th>Status</th><th></th></tr>` +
     (pg.rows.length ? pg.rows.map(p => `<tr>
       <td class="mut nowrap" title="${esc(p.found ? new Date(p.found).toLocaleString('en-GB') : 'No date recorded')}">${esc(foundDay(p.found))}</td>
       ${one ? '' : `<td class="mut">${esc(candName(p.cand))}</td>`}
       <td><b>${esc(p.company)}</b>${p.url ? ` <a href="${esc(p.url)}" class="small">open</a>` : ''}<br><span class="mut">${esc(p.title)}</span></td>
+      <td class="mut small">${esc(p.place || (p.nhs && p.nhs.place) || '')}${p.searchedFor ? `<div title="Found by a one-off search">Searched: ${esc(p.searchedFor)}</div>` : ''}</td>
       <td class="mut">${p.nhs ? nhsTag(p) : ''}${esc(p.source || '')}</td><td>${prospectChip(p.status)}${isAdzunaLink(p.url) && FOUND_STATUSES.includes(p.status) ? '<div class="mut small" style="margin-top:3px">Adzuna link - needs a VPN from Nigeria</div>' : ''}${p.notes && !FOUND_STATUSES.includes(p.status) && p.status !== 'Queued' && !prospectRunning(p) ? `<div class="mut small" style="margin-top:3px;max-width:320px">${esc(p.notes)}</div>` : ''}${p.queuedBy && (p.status === 'Queued' || prospectRunning(p)) ? `<div class="mut small" style="margin-top:3px">Queued by ${esc(personName(p.queuedBy))}</div>` : ''}</td>
       <td><div class="acts" style="justify-content:flex-end">${p.status === 'Queued' ? `<span class="mut">${p.queuedBy && !isMine(p.queuedBy) ? 'on ' + esc(whoseChrome(p.queuedBy)) : 'in line'}</span>
          <button class="btn ghost tiny" onclick="prospectAction('${p.id}','Found')" title="Take this job out of line">Remove</button>` : prospectRunning(p) ? '<span class="mut">running</span>' :
         `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Queued')">Apply</button>
          ${/^Skipped/.test(p.status) ? '' : `<button class="btn ghost tiny" onclick="prospectAction('${p.id}','Skipped')">Skip</button>`}`}</div></td>
       </tr>`).join('') :
-    `<tr><td colspan="6">${!loaded ? emptyState('Loading found jobs…', '') : emptyState('No jobs here yet', one ? 'Press "Find new jobs" above.' : 'Pick a candidate to see all their found jobs.')}</td></tr>`) +
+    `<tr><td colspan="7">${!loaded ? emptyState('Loading found jobs…', '') : emptyState('No jobs here yet', one ? 'Press "Find new jobs" above.' : 'Pick a candidate to see all their found jobs.')}</td></tr>`) +
     '</table></div>' + (pg.total ? pagerHtml(pg, 'prosPage', 'prosSize', [25, 50, 100]) : '') + '</div>';
 };
 
@@ -2391,9 +2406,11 @@ function findJobs(){
   JOB_SEARCH[candId] = Date.now();
   const btn = document.getElementById('findJobsBtn'), msg = () => document.getElementById('pMsg');
   if(btn) { btn.disabled = true; btn.textContent = 'Searching…'; }
-  msg().textContent = 'Searching the job boards - this takes a few minutes. New jobs appear in the table when it finishes.';
+  const once = { place: (F.sPlace || '').trim(), role: (F.sRole || '').trim(), type: F.sType || '' };
+  const used = [once.role, once.place, once.type === 'remote' ? 'remote' : once.type === 'onsite' ? 'on-site' : ''].filter(Boolean).join(', ');
+  msg().textContent = 'Searching the job boards' + (used ? ' for ' + used + ' (this search only)' : '') + ' - this takes a few minutes. New jobs appear in the table when it finishes.';
   const done = () => { delete JOB_SEARCH[candId]; const b = document.getElementById('findJobsBtn'); if(b) { b.disabled = false; b.textContent = 'Find new jobs'; } };
-  rpc('dashFindProspects', candId)
+  rpc('dashFindProspects', candId, once)
     .then(r => {
       done();
       if(r.busy) {

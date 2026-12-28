@@ -1589,14 +1589,15 @@ var DASH_FOUND_STATUSES_ = ['Found', 'Found - Manual Review']; // Dashboard.html
 
 function readProspectsForDash_() {
   return readRows_('Prospects', ['ProspectID', 'CandidateID', 'Company', 'JobTitle', 'JobURL', 'Status',
-    'Source', 'FoundAt', 'ClaimedAt', 'QueuedBy', 'QueuedAt', 'Notes'].concat(NHS_PROSPECT_COLUMNS_));
+    'Source', 'FoundAt', 'ClaimedAt', 'QueuedBy', 'QueuedAt', 'Notes', 'SearchedFor'].concat(NHS_PROSPECT_COLUMNS_));
 }
 
 function prospectForDash_(p) {
   var out = { id: p.ProspectID, cand: p.CandidateID, company: p.Company, title: p.JobTitle,
            url: p.JobURL, status: p.Status, source: p.Source, found: toEpochMs_(p.FoundAt), queuedBy: String(p.QueuedBy || ''),
            queuedAt: toEpochMs_(p.QueuedAt), notes: String(p.Notes || '').slice(0, 200),
-           claimed: p.ClaimedAt ? toEpochMs_(p.ClaimedAt) : 0 };
+           claimed: p.ClaimedAt ? toEpochMs_(p.ClaimedAt) : 0,
+           place: String(p.JobLocation || ''), searchedFor: String(p.SearchedFor || '') };
   // NHS Jobs vacancies (also ones the general search found before they were marked)
   if (p.Sector === 'NHS' || /jobs\.nhs\.uk\//i.test(String(p.JobURL || ''))) {
     out.nhs = { band: p.NHSBand || '', salary: p.Salary || '', closing: sheetDateIso_(p.ClosingDate),
@@ -2038,9 +2039,9 @@ function dashGenerate(key, candidateId, jdText, jobUrl, tone) {
   return { jobId: jobId, cvUrl: cv.DocURL, letterUrl: cl.DocURL };
 }
  
-function dashFindProspects(key, candidateId) {
+function dashFindProspects(key, candidateId, filters) {
   requireDashAccess_(key, 'work');
-  return findProspectsForCandidate_(candidateId);
+  return findProspectsForCandidate_(candidateId, filters);
 }
  
 function dashSetProspectStatus(key, prospectId, status) {

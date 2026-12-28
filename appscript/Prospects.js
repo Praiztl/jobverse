@@ -45,13 +45,14 @@ var SEARCH_RUNNING_SECONDS_ = 360; // Apps Script stops any run at 6 minutes, so
  * would both add the same jobs. A short flag, not the script lock: a search
  * takes minutes, and every Chrome needs that lock.
  */
-function findProspectsForCandidate_(candidateId) {
+function findProspectsForCandidate_(candidateId, filters) {
+  var once = cleanSearchFilters_(filters);
   return withCandidateSearch_(candidateId, function () {
-    var r = searchProspects_(candidateId);
+    var r = searchProspects_(candidateId, once);
     // The candidate's saved NHS search (NHSJobs.gs) goes on the list for the extension to run:
     // NHS Jobs turns Google's servers away, so this script can't search it itself
     var cand = findRow_('Candidates', 'CandidateID', candidateId, ['CandidateID', 'NHSSearch']);
-    if (cand && cand.NHSSearch) {
+    if (cand && cand.NHSSearch && !once) {
       try { r.nhsQueued = requestNHSSearch_(candidateId, null, 'daily').id; }
       catch (e) { r.errors.push('NHS Jobs saved search: ' + e.message); }
     }
@@ -79,9 +80,43 @@ function withCandidateSearch_(candidateId, fn) {
   try { return fn(); } finally { cache.remove(key); }
 }
 
-function searchProspects_(candidateId) {
+/** The one-off choices from Find jobs: { place, role, type: 'remote' | 'onsite' }, or null when none is filled in. */
+function cleanSearchFilters_(f) {
+  var text = function (v) { return String(v || '').trim().slice(0, 100); };
+  var out = { place: text(f && f.place), role: text(f && f.role), type: /^(remote|onsite)$/.test(f && f.type) ? f.type : '' };
+  return out.place || out.role || out.type ? out : null;
+}
+
+/** The candidate as this one search sees them. Their saved profile is not changed. */
+function searchCandidate_(cand, once) {
+  var c = {};
+  Object.keys(cand).forEach(function (k) { c[k] = cand[k]; });
+  if (once.role) c.PreferredRoles = once.role;
+  if (once.type) c.WorkModel = once.type === 'remote' ? 'Remote' : 'Onsite';
+  if (once.place) {
+    c.Location = once.place;
+    c.PreferredLocations = '';
+    if (candidateWants_(c).unsure) {
+      throw new Error('Jobverse does not know which country "' + once.place + '" is in. Add the country, e.g. "Ibadan, Nigeria". ' +
+        'Countries it can check: Nigeria, UK, Ireland, Canada, USA, Australia, Germany, Netherlands, UAE, South Africa, Ghana, Kenya, India.');
+    }
+  }
+  return c;
+}
+
+function searchLabel_(once) {
+  return [once.role, once.place, once.type === 'remote' ? 'remote' : once.type === 'onsite' ? 'on-site' : ''].filter(Boolean).join(', ');
+}
+
+/** The listing says it is remote work. */
+function saysRemote_(job) {
+  return !!(job.remote || job.scope || /\bremote\b/i.test((job.title || '') + ' ' + (job.location || '')));
+}
+
+function searchProspects_(candidateId, once) {
   var cand = findRow_('Candidates', 'CandidateID', candidateId);
   if (!cand) throw new Error('Candidate not found: ' + candidateId);
+  if (once) cand = searchCandidate_(cand, once);
 
   // Search all preferred roles (up to 3), not just the first one.
   var roles = (cand.PreferredRoles || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -139,11 +174,19 @@ function searchProspects_(candidateId) {
   var ordered = allResults.filter(function (job) { return !isAdzunaJob(job); }).concat(allResults.filter(isAdzunaJob));
 
   // Jobs outside where the candidate wants to work go no further, before anything is spent on them
-  var offLocation = 0;
+  var offLocation = 0, wrongType = 0;
+  if (once && once.type) {
+    ordered = ordered.filter(function (job) {
+      var fits = saysRemote_(job) === (once.type === 'remote');
+      if (!fits) wrongType++;
+      return fits;
+    });
+  }
   ordered = ordered.filter(function (job) {
     var fit = jobFit_(job, wants);
     if (fit === 'no') { offLocation++; return false; }
     job.locationUnsure = fit === 'unknown';
+    if (once) job.searchedFor = searchLabel_(once);
     return true;
   });
   // Jobs already listed for them that are in the wrong country (an earlier search, or they have moved)
@@ -204,7 +247,8 @@ function searchProspects_(candidateId) {
     (aiFiltered ? ' (' + aiFiltered + ' filtered out as poor matches)' : '') +
     (closedOnBoard ? ' (' + closedOnBoard + ' already closed on the job board)' : '') +
     (offLocation ? ' (' + offLocation + ' left out: outside their locations)' : '') +
-    (cleared ? ' (' + cleared + ' listed earlier taken off: outside their locations)' : ''));
+    (cleared ? ' (' + cleared + ' listed earlier taken off: outside their locations)' : '') +
+    (once ? ' (one-off search: ' + searchLabel_(once) + (wrongType ? '; ' + wrongType + ' left out for work type' : '') + ')' : ''));
   return { found: allResults.length, added: added, offLocation: offLocation, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
 }
 
@@ -802,6 +846,9 @@ function seenJobsFor_(candidateId) {
 var NHS_PROSPECT_COLUMNS_ = ['Sector', 'NHSRef', 'NHSBand', 'Salary', 'ClosingDate', 'JobLocation', 'ContractType'];
 var nhsColumnsReady_ = false; // once per run
 
+var COUNTRY_NAMES_ = { gb: 'United Kingdom', ng: 'Nigeria', ca: 'Canada', ie: 'Ireland', us: 'United States', au: 'Australia',
+  de: 'Germany', nl: 'Netherlands', ae: 'UAE', za: 'South Africa', gh: 'Ghana', ke: 'Kenya', in: 'India' };
+
 /** One found job into Prospects. NHS Jobs vacancies carry their reference, band, salary, closing date and place. */
 function appendProspect_(candidateId, job) {
   var status = prospectStartStatus_(job);
@@ -823,9 +870,14 @@ function appendProspect_(candidateId, job) {
     row.Status = 'Found - Manual Review';
     row.Notes = LOCATION_NOTE_ + 'the listing does not say clearly where this job is. Open it before queueing.';
   }
-  if (job.location || job.scope) {
+  var place = job.location || (job.scope ? 'Remote: ' + job.scope : COUNTRY_NAMES_[job.country] || '');
+  if (place) {
     if (!nhsColumnsReady_) { ensureColumns_('Prospects', NHS_PROSPECT_COLUMNS_); nhsColumnsReady_ = true; }
-    row.JobLocation = job.location || ('Remote: ' + job.scope);
+    row.JobLocation = place;
+  }
+  if (job.searchedFor) {
+    ensureColumns_('Prospects', ['SearchedFor']);
+    row.SearchedFor = job.searchedFor;
   }
   if (job.nhs) {
     if (!nhsColumnsReady_) { ensureColumns_('Prospects', NHS_PROSPECT_COLUMNS_); nhsColumnsReady_ = true; }

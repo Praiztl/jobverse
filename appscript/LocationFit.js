@@ -116,8 +116,9 @@ function dropOffLocationProspects_(candidateId) {
   var wants = candidateWants_(cand);
   if (wants.anywhere || wants.unsure || wants.remoteOnly) return 0;
   var dropped = 0;
-  readRows_('Prospects', ['CandidateID', 'Status', 'Source', 'JobLocation']).forEach(function (p) {
-    if (p.CandidateID !== candidateId || DASH_FOUND_STATUSES_.indexOf(p.Status) < 0) return;
+  readRows_('Prospects', ['CandidateID', 'Status', 'Source', 'JobLocation', 'SearchedFor']).forEach(function (p) {
+    // Jobs someone searched for on purpose stay, wherever they are
+    if (p.CandidateID !== candidateId || DASH_FOUND_STATUSES_.indexOf(p.Status) < 0 || p.SearchedFor) return;
     var source = String(p.Source || '');
     var fromSource = /^(Reed|NHS Jobs)/.test(source) ? 'gb' : (source.match(/^Adzuna \((\w\w)\)/) || [])[1] || '';
     var job = { location: String(p.JobLocation || ''), country: fromSource, remote: /remote/i.test(String(p.JobLocation || '')) };
