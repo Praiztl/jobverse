@@ -147,6 +147,8 @@ function searchProspects_(candidateId, once) {
   // Loop over every role × location combination, then sources searched once per run.
   roles.forEach(function (what) {
     enabledSources.forEach(function (key) {
+      // NHS Jobs refuses Google's servers (403): it is searched by the extension, from the NHS jobs page
+      if (key === 'nhs') return;
       if (key === 'adzuna') locations.forEach(function (where) {
         try { allResults = allResults.concat(sourceAdzuna_(what, where, resultsWanted, wants.countries)); }
         catch (e) { sourceErrors.push('Adzuna (' + what + ', ' + where + '): ' + e.message); }
@@ -165,7 +167,7 @@ function searchProspects_(candidateId, once) {
 
   var seenJobs = seenJobsFor_(candidateId), markSeen = seenJobs.mark, isSeen = seenJobs.has;
 
-  var added = 0;
+  var added = 0, addedIds = [], already = 0;
   var adzunaDropped = 0;
   var aiFiltered = 0;
   var companyCache = {};
@@ -196,14 +198,15 @@ function searchProspects_(candidateId, once) {
   var candidates = [];
   ordered.forEach(function (job) {
     if (isAdzunaJob(job)) {
-      if (isSeen(job.url, job.company, job.title)) return;
+      if (isSeen(job.url, job.company, job.title)) { already++; return; }
       var resolved = resolveToATS_(job.company, job.title, companyCache, job, wants);
       if (!resolved) { adzunaDropped++; return; }
       job.url = resolved.url;
       job.location = resolved.location;
       job.source = 'Adzuna→' + resolved.ats;
     }
-    if (!job.url || isSeen(job.url, job.company, job.title)) return;
+    if (!job.url) return;
+    if (isSeen(job.url, job.company, job.title)) { already++; return; }
     markSeen(job.url, job.company, job.title);
     candidates.push(job);
   });
@@ -228,13 +231,13 @@ function searchProspects_(candidateId, once) {
   try { resolveBoardLinks_(candidates); } catch (e) { sourceErrors.push('Finding application pages: ' + e.message); }
   candidates = candidates.filter(function (job) {
     if (job.closed) { closedOnBoard++; return false; }
-    if (job.applyUrl && isSeen(job.applyUrl, '', '')) return false; // the same employer page found another way
+    if (job.applyUrl && isSeen(job.applyUrl, '', '')) { already++; return false; } // the same employer page found another way
     if (job.applyUrl) markSeen(job.applyUrl, '', '');
     return true;
   });
 
   candidates.forEach(function (job) {
-    appendProspect_(candidateId, job);
+    addedIds.push(appendProspect_(candidateId, job));
     added++;
   });
 
@@ -249,7 +252,8 @@ function searchProspects_(candidateId, once) {
     (offLocation ? ' (' + offLocation + ' left out: outside their locations)' : '') +
     (cleared ? ' (' + cleared + ' listed earlier taken off: outside their locations)' : '') +
     (once ? ' (one-off search: ' + searchLabel_(once) + (wrongType ? '; ' + wrongType + ' left out for work type' : '') + ')' : ''));
-  return { found: allResults.length, added: added, offLocation: offLocation, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
+  return { found: allResults.length, added: added, addedIds: addedIds, already: already, offLocation: offLocation,
+    wrongType: wrongType, closed: closedOnBoard, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
 }
 
 var COUNTRY_ONLY_ = /^(uk|united kingdom|great britain|britain|england|nigeria|canada|ireland|usa|united states|australia|germany|netherlands|uae|united arab emirates|south africa|ghana|kenya|india)$/i;
@@ -612,7 +616,9 @@ function sourceWorkable_(what, where, resultsWanted) {
  */
 function sourceMyJobMag_(what, where, resultsWanted) {
   var res = fetchFeed_('https://www.myjobmag.com/jobsxml.xml');
-  var words = String(what).toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length > 2; });
+  // "HR" and "IT" count: dropping short words made "HR manager" match every manager's job
+  var words = String(what).toLowerCase().replace(/human resources?/g, 'hr').split(/[^a-z0-9]+/)
+    .filter(function (w) { return w.length > 1 && !/^(of|in|to|an|and|the|for|at|on|or|remote)$/.test(w); });
   var channel = XmlService.parse(res.getContentText('ISO-8859-1')).getRootElement().getChild('channel');
   return channel.getChildren('item').map(function (it) {
     var full = xmlText_(it, 'title'), at = full.lastIndexOf(' at ');
@@ -620,7 +626,10 @@ function sourceMyJobMag_(what, where, resultsWanted) {
              company: at > 0 ? full.slice(at + 4) : '', url: xmlText_(it, 'link'), country: 'ng' };
   }).filter(function (j) {
     var t = j.title.toLowerCase();
-    return words.length && words.every(function (w) { return t.indexOf(w) > -1; });
+    return words.length && words.every(function (w) {
+      if (w === 'hr') return /\bhr\b|human resources?/.test(t);
+      return w.length > 2 ? t.indexOf(w) > -1 : new RegExp('\\b' + w + '\\b').test(t);
+    });
   }).slice(0, resultsWanted);
 }
 
@@ -891,6 +900,7 @@ function appendProspect_(candidateId, job) {
     row.ContractType = job.nhs.contract || '';
   }
   appendObject_('Prospects', row);
+  return row.ProspectID;
 }
 
 /**

@@ -1105,11 +1105,14 @@ PAGES.prospects = () => {
   if(F.pCand === undefined) F.pCand = persisted && D.candidates.some(c => c.id === persisted) ? persisted : (D.candidates[0] ? D.candidates[0].id : '');
   const loaded = prospectsReady(F.pCand);
   // One-off choices belong to the candidate they were typed for, never carried to the next one
-  if(F.sFor !== F.pCand) { F.sFor = F.pCand; F.sPlace = F.sRole = F.sType = F.prosPlace = ''; F.sOpen = false; }
+  if(F.sFor !== F.pCand) { F.sFor = F.pCand; F.sPlace = F.sRole = F.sType = F.prosPlace = ''; F.sOpen = false; F.prosOnly = null; }
   let rows = D.prospects;
   if(F.pCand) rows = rows.filter(p => p.cand === F.pCand);
   const statuses = uniq(rows.map(p => p.status)).sort();
   if(F.prosStatus) rows = rows.filter(p => p.status === F.prosStatus);
+  // After a one-off search, only what that search added, until asked for the rest
+  const only = F.prosOnly && F.prosOnly.cand === F.pCand ? F.prosOnly : null;
+  if(only) rows = rows.filter(p => only.ids.includes(p.id));
   if(F.prosSector) rows = rows.filter(p => F.prosSector === 'nhs' ? !!p.nhs : !p.nhs);
   if(F.prosQ) rows = rows.filter(p => matches(F.prosQ, p.company, p.title, p.source));
   if(F.prosPlace) rows = rows.filter(p => matches(F.prosPlace, p.place, p.searchedFor, p.nhs && p.nhs.place));
@@ -1148,6 +1151,7 @@ PAGES.prospects = () => {
       ${adzunaOld ? `<div class="mut small" style="margin-top:8px">${adzunaOld} older Adzuna link${adzunaOld > 1 ? 's are' : ' is'} left out of these buttons: Adzuna hides its jobs from some countries, so the extension skips them unless the computer is on a VPN. New searches only keep Adzuna jobs whose employer page was found.</div>` : ''}
     </div>
     <div class="mut small" style="margin:-4px 0 12px">Looking for NHS roles? <button class="linkbtn" onclick="go('nhs')">NHS jobs</button> searches NHS Jobs directly for a candidate by role, place, pay band and contract.</div>
+    ${only ? `<div class="note">${only.ids.length ? `Showing only the <b>${only.ids.length} new</b> from your search for ${esc(only.label)}. The Apply 5, 10, 20 and All buttons still count every found job.` : `Your search for <b>${esc(only.label)}</b> added no new jobs.`} <button class="linkbtn" onclick="F.prosOnly=null;render()">Show all jobs</button></div>` : ''}
     ${F.prosToday ? `<div class="note">Showing the jobs <b>you queued today</b>, for every candidate, with what happened to each. <button class="linkbtn" onclick="setFilter('prosToday','')">Show all jobs</button></div>` : ''}
     <div class="toolbar">
       <div><label>Status</label><select onchange="setFilter('prosStatus',this.value)"><option value="">Any status</option>${statuses.map(v => `<option value="${esc(v)}" ${v === F.prosStatus ? 'selected' : ''}>${esc(prospectLabel(v))}</option>`).join('')}</select></div>
@@ -2419,7 +2423,12 @@ function findJobs(){
           (r.startedBy ? ' (' + r.startedBy + ')' : '') + ' is still running. Its jobs appear here when it finishes - try again after that.';
         msg().textContent = text; toast(text);
       } else {
-        msg().textContent = `Done: ${r.found} found, ${r.added} new.` + (r.errors && r.errors.length ? ' Some sources had problems: ' + r.errors[0] : '');
+        const why = [[r.already, 'already on the list'], [r.offLocation, 'in the wrong place'], [r.wrongType, 'wrong work type'],
+          [r.aiFiltered, 'poor match'], [r.closed, 'closed'], [r.adzunaDropped, 'with no employer page']]
+          .filter(x => x[0]).map(x => x[0] + ' ' + x[1]).join(', ');
+        if(used) { F.prosOnly = { cand: candId, ids: r.addedIds || [], label: used }; F.prosPage = 1; F.prosStatus = F.prosQ = F.prosPlace = F.prosSector = ''; }
+        PROS.dirty = true; PROS.at[candId] = 0;
+        msg().textContent = `Done: ${r.found} found, ${r.added} new${why ? ' (' + why + ')' : ''}.` + (r.errors && r.errors.length ? ' Some sources had problems: ' + r.errors[0] : '');
         toast(`Found ${r.found} jobs, ${r.added} new`);
       }
       load();
