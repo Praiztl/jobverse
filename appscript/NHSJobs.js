@@ -111,13 +111,17 @@ function nhsSearchCriteria_(cand, given) {
   // Places as NHS Jobs understands them: "UK" means anywhere (and doesn't fall back to the
   // candidate's preferred places), other countries are left out
   var typed = nhsPlaces_(c.locations);
+  var anywhere = typed.anywhere;
   c.abroad = typed.abroad;
   c.locations = typed.places;
   if (!c.locations.length && !typed.anywhere) {
     var pref = nhsPlaces_(candidatePlaces_(cand).slice(0, 3));
     c.locations = pref.places;
+    anywhere = pref.anywhere;
     pref.abroad.forEach(function (a) { if (c.abroad.indexOf(a) === -1) c.abroad.push(a); });
   }
+  // Only places outside England and Wales: searching with no place would list every NHS job there
+  c.outsideNHS = !c.locations.length && !anywhere && c.abroad.length > 0;
   return c;
 }
 
@@ -168,6 +172,7 @@ function requestNHSSearch_(candidateId, criteria, by) {
 
 /** The feed searches one NHS search is made of: each role x place x band, at most NHS_SEARCH_MAX_FEEDS_ / 2 of them. */
 function nhsSearchPlan_(c) {
+  if (c.outsideNHS) return { plan: [], stoppedEarly: false, wanted: 0 };
   var bands = c.bands.length ? c.bands : [''];
   var locations = c.locations.length ? c.locations : [''];
   var plan = [], max = NHS_SEARCH_MAX_FEEDS_ / 2, wanted = 0;
@@ -202,6 +207,10 @@ function apiNextNHSSearch_(req) {
     return { request: null, skipped: claimed.id };
   }
   var p = nhsSearchPlan_(c);
+  if (!p.plan.length) {
+    finishNHSSearch_(claimed.id, { found: 0, added: 0, errors: [], note: nhsAbroadNote_(c.abroad) });
+    return { request: null, skipped: claimed.id };
+  }
   return { request: { id: claimed.id, candidateId: claimed.cand, plan: p.plan, stoppedEarly: p.stoppedEarly,
     perSearch: parseInt(getConfig_('NHS_RESULTS_PER_SEARCH') || '20', 10) || 20 } };
 }
@@ -246,7 +255,9 @@ function ingestNHSJobs_(candidateId, c, results, errors) {
   var today = Utilities.formatDate(new Date(), 'Europe/London', 'yyyy-MM-dd');
   var seen = seenJobsFor_(candidateId);
   var added = 0, closed = 0, offTopic = 0;
+  if (c.outsideNHS) results = [];
   results.forEach(function (job) {
+    if (job.nhs && !job.location) job.location = job.nhs.location;
     if (job.nhs && job.nhs.closing && job.nhs.closing.slice(0, 10) < today) { closed++; return; }
     if (!c.loose && !nhsTitleMatches_(job.title, c.keywords)) { offTopic++; return; }
     if (!job.url || seen.has(job.url, job.company, job.title)) return;

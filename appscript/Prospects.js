@@ -99,6 +99,7 @@ function searchProspects_(candidateId) {
     .split(',').map(function (s) { return s.trim().toLowerCase(); });
 
   var places = candidatePlaces_(cand);
+  var wants = candidateWants_(cand);
   var locations = places.length ? places : [''];
 
   var allResults = [];
@@ -111,7 +112,11 @@ function searchProspects_(candidateId) {
   // Loop over every role × location combination, then sources searched once per run.
   roles.forEach(function (what) {
     enabledSources.forEach(function (key) {
-      if (PROSPECT_SOURCES_[key]) locations.forEach(function (where) {
+      if (key === 'adzuna') locations.forEach(function (where) {
+        try { allResults = allResults.concat(sourceAdzuna_(what, where, resultsWanted, wants.countries)); }
+        catch (e) { sourceErrors.push('Adzuna (' + what + ', ' + where + '): ' + e.message); }
+      });
+      else if (PROSPECT_SOURCES_[key]) locations.forEach(function (where) {
         // Reed only lists UK jobs: asked about anywhere else it answers with UK ones
         if (key === 'reed' && knownCountry_(where) && knownCountry_(where) !== 'gb') return;
         run(PROSPECT_SOURCES_[key], what, where);
@@ -133,14 +138,26 @@ function searchProspects_(candidateId) {
   // Adzuna goes last: when a job also came from another source, that source's working link is kept
   var ordered = allResults.filter(function (job) { return !isAdzunaJob(job); }).concat(allResults.filter(isAdzunaJob));
 
+  // Jobs outside where the candidate wants to work go no further, before anything is spent on them
+  var offLocation = 0;
+  ordered = ordered.filter(function (job) {
+    var fit = jobFit_(job, wants);
+    if (fit === 'no') { offLocation++; return false; }
+    job.locationUnsure = fit === 'unknown';
+    return true;
+  });
+  // Jobs already listed for them that are in the wrong country (an earlier search, or they have moved)
+  var cleared = dropOffLocationProspects_(candidateId);
+
   // Resolve Adzuna links and deduplicate before the AI filter so it sees clean candidates.
   var candidates = [];
   ordered.forEach(function (job) {
     if (isAdzunaJob(job)) {
       if (isSeen(job.url, job.company, job.title)) return;
-      var resolved = resolveToATS_(job.company, job.title, companyCache);
+      var resolved = resolveToATS_(job.company, job.title, companyCache, job, wants);
       if (!resolved) { adzunaDropped++; return; }
       job.url = resolved.url;
+      job.location = resolved.location;
       job.source = 'Adzuna→' + resolved.ats;
     }
     if (!job.url || isSeen(job.url, job.company, job.title)) return;
@@ -185,8 +202,10 @@ function searchProspects_(candidateId) {
     added + ' new prospects from ' + enabledSources.join('/') +
     (adzunaDropped ? ' (' + adzunaDropped + ' Adzuna jobs left out: no employer application page found)' : '') +
     (aiFiltered ? ' (' + aiFiltered + ' filtered out as poor matches)' : '') +
-    (closedOnBoard ? ' (' + closedOnBoard + ' already closed on the job board)' : ''));
-  return { found: allResults.length, added: added, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
+    (closedOnBoard ? ' (' + closedOnBoard + ' already closed on the job board)' : '') +
+    (offLocation ? ' (' + offLocation + ' left out: outside their locations)' : '') +
+    (cleared ? ' (' + cleared + ' listed earlier taken off: outside their locations)' : ''));
+  return { found: allResults.length, added: added, offLocation: offLocation, adzunaDropped: adzunaDropped, aiFiltered: aiFiltered, errors: sourceErrors };
 }
 
 var COUNTRY_ONLY_ = /^(uk|united kingdom|great britain|britain|england|nigeria|canada|ireland|usa|united states|australia|germany|netherlands|uae|united arab emirates|south africa|ghana|kenya|india)$/i;
@@ -198,7 +217,11 @@ var COUNTRY_ONLY_ = /^(uk|united kingdom|great britain|britain|england|nigeria|c
  */
 function candidatePlaces_(cand) {
   var list = String(cand.Location || '').trim() || String(cand.PreferredLocations || '');
-  var places = list.split(/[,;\/|\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  var places = list.split(/[,;\/|\n]+/).map(function (s) {
+    // "Anywhere in the UK" searches the UK; "Any" on its own names no place; "Nigerian" means Nigeria
+    return s.trim().replace(/^(anywhere|any ?where|any location|any)\b(\s+(in|within)(\s+the)?)?\s*/i, '')
+      .replace(/^nigerian$/i, 'Nigeria').replace(/^british$/i, 'UK');
+  }).filter(Boolean);
   return places.filter(function (p) {
     if (!COUNTRY_ONLY_.test(p)) return true;
     var code = knownCountry_(p);
@@ -233,6 +256,7 @@ function aiFilterProspects_(jobs, cand) {
     'Target roles: ' + (cand.PreferredRoles || ''),
     'Preferred industries: ' + (cand.PreferredIndustries || ''),
     'Work model: ' + (cand.WorkModel || ''),
+    'Wants to work in: ' + candidatePlaces_(cand).join('; '),
     'Employment type: ' + (cand.EmploymentType || ''),
     'Min salary: ' + (cand.MinSalary || ''),
     'Experience level: ' + (profile.experience_level || profile.seniority || ''),
@@ -240,7 +264,7 @@ function aiFilterProspects_(jobs, cand) {
     'Summary: ' + String(profile.summary || profile.professional_summary || '').slice(0, 400)
   ].filter(function (l) { return l.split(': ')[1]; }).join('\n');
 
-  var list = jobs.map(function (j, i) { return (i + 1) + '. ' + j.title + ' — ' + (j.company || 'Unknown'); }).join('\n');
+  var list = jobs.map(function (j, i) { return (i + 1) + '. ' + j.title + ' — ' + (j.company || 'Unknown') + (j.location ? ' — ' + j.location : ''); }).join('\n');
 
   var result = callClaudeJSON_(
     'You score job listings for fit against a candidate profile. Be strict but fair. ' +
@@ -312,7 +336,7 @@ function clearSearchContinuation_() {
 
 /* -------------------------------- sources -------------------------------- */
 
-function sourceAdzuna_(what, where, resultsWanted) {
+function sourceAdzuna_(what, where, resultsWanted, wanted) {
   var appId = getConfig_('ADZUNA_APP_ID');
   var appKey = getConfig_('ADZUNA_APP_KEY');
   if (!appId || !appKey) return []; // not configured - skip silently
@@ -321,6 +345,8 @@ function sourceAdzuna_(what, where, resultsWanted) {
   // comma separated list here and query each one, merging results.
   var countries = (getConfig_('ADZUNA_COUNTRY') || 'gb')
     .split(',').map(function (c) { return c.trim().toLowerCase(); }).filter(Boolean);
+  // Only the candidate's own countries: "London" asked of Canada finds London, Ontario
+  if (wanted && wanted.length) countries = wanted;
 
   var allResults = [];
   countries.forEach(function (country) {
@@ -350,7 +376,8 @@ function sourceAdzuna_(what, where, resultsWanted) {
     allResults = allResults.concat((data.results || []).map(function (job) {
       return {
         source: 'Adzuna (' + country + ')', company: (job.company && job.company.display_name) || '',
-        title: job.title || '', url: job.redirect_url || ''
+        title: job.title || '', url: job.redirect_url || '',
+        country: country, location: (job.location && job.location.display_name) || ''
       };
     }));
   });
@@ -375,7 +402,7 @@ function sourceReed_(what, where, resultsWanted) {
   return (data.results || []).map(function (job) {
     return {
       source: 'Reed', company: job.employerName || '',
-      title: job.jobTitle || '', url: job.jobUrl || ''
+      title: job.jobTitle || '', url: job.jobUrl || '', country: 'gb', location: job.locationName || ''
     };
   });
 }
@@ -411,18 +438,20 @@ function sourceJSearch_(what, where, resultsWanted) {
     return {
       // job_publisher is the site Google found the listing on: LinkedIn, Indeed, Glassdoor, Jobberman...
       source: 'JSearch' + (job.job_publisher ? '→' + job.job_publisher : ''), company: job.employer_name || '',
-      title: job.job_title || '', url: job.job_apply_link || job.job_google_link || ''
+      title: job.job_title || '', url: job.job_apply_link || job.job_google_link || '',
+      country: String(job.job_country || '').toLowerCase().slice(0, 2), remote: !!job.job_is_remote,
+      location: [job.job_city, job.job_state].filter(Boolean).join(', ')
     };
   });
 }
 
 /** Place names (whole words, lowercase) -> the two-letter country code JSearch takes. */
 var JSEARCH_PLACES_ = {
-  gb: ['uk', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland', 'great britain', 'britain',
+  gb: ['british', 'uk', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland', 'great britain', 'britain',
        'london', 'manchester', 'birmingham', 'leeds', 'liverpool', 'bristol', 'sheffield', 'newcastle', 'nottingham',
        'leicester', 'coventry', 'cardiff', 'edinburgh', 'glasgow', 'belfast', 'aberdeen', 'cambridge', 'oxford',
        'reading', 'brighton', 'southampton', 'portsmouth', 'milton keynes', 'york', 'bradford', 'derby', 'luton'],
-  ng: ['nigeria', 'lagos', 'abuja', 'ibadan', 'port harcourt', 'kano', 'enugu', 'benin city', 'abeokuta', 'ikeja', 'lekki', 'kaduna'],
+  ng: ['nigeria', 'nigerian', 'lagos', 'abuja', 'ibadan', 'port harcourt', 'kano', 'enugu', 'benin city', 'abeokuta', 'ikeja', 'lekki', 'kaduna'],
   ca: ['canada', 'toronto', 'vancouver', 'montreal', 'calgary', 'ottawa', 'edmonton', 'winnipeg', 'mississauga', 'halifax'],
   ie: ['ireland', 'dublin', 'cork', 'galway', 'limerick'],
   us: ['usa', 'united states', 'new york', 'san francisco', 'los angeles', 'chicago', 'seattle', 'boston', 'austin', 'texas', 'california'],
@@ -489,7 +518,7 @@ function sourceNHSJobs_(what, where, resultsWanted, filters) {
     var items = root.getChildren('vacancyDetails');
     items.forEach(function (v) {
       var locs = v.getChild('locations');
-      out.push({ source: 'NHS Jobs', company: xmlText_(v, 'employer'), title: xmlText_(v, 'title'),
+      out.push({ source: 'NHS Jobs', country: 'gb', company: xmlText_(v, 'employer'), title: xmlText_(v, 'title'),
                  url: xmlText_(v, 'url').replace('://beta.jobs.nhs.uk/', '://www.jobs.nhs.uk/'),
                  nhs: {
                    ref: xmlText_(v, 'reference'), band: f.band ? nhsBandLabel_(f.band) : '',
@@ -513,7 +542,7 @@ function sourceJobBank_(what, where, resultsWanted) {
     .slice(0, resultsWanted).map(function (e) {
       var link = e.getChild('link', atom);
       var employer = (xmlText_(e, 'summary', atom).match(/Employer:<\/strong>\s*([^<]+)/) || [])[1] || '';
-      return { source: 'Canada Job Bank', company: employer.trim(), title: xmlText_(e, 'title', atom),
+      return { source: 'Canada Job Bank', country: 'ca', company: employer.trim(), title: xmlText_(e, 'title', atom),
                url: link ? link.getAttribute('href').getValue() : '' };
     });
 }
@@ -523,7 +552,9 @@ function sourceWorkable_(what, where, resultsWanted) {
   var res = fetchFeed_('https://jobs.workable.com/api/v1/jobs?query=' + encodeURIComponent(what) +
     (where ? '&location=' + encodeURIComponent(where) : ''));
   return (JSON.parse(res.getContentText()).jobs || []).slice(0, resultsWanted).map(function (j) {
-    return { source: 'Workable', company: (j.company && j.company.title) || '', title: j.title || '', url: j.url || '' };
+    var l = j.location || {};
+    return { source: 'Workable', company: (j.company && j.company.title) || '', title: j.title || '', url: j.url || '',
+             location: [l.city, l.countryName].filter(Boolean).join(', '), remote: j.workplace === 'remote' };
   });
 }
 
@@ -539,7 +570,7 @@ function sourceMyJobMag_(what, where, resultsWanted) {
   return channel.getChildren('item').map(function (it) {
     var full = xmlText_(it, 'title'), at = full.lastIndexOf(' at ');
     return { source: 'MyJobMag', title: at > 0 ? full.slice(0, at) : full,
-             company: at > 0 ? full.slice(at + 4) : '', url: xmlText_(it, 'link') };
+             company: at > 0 ? full.slice(at + 4) : '', url: xmlText_(it, 'link'), country: 'ng' };
   }).filter(function (j) {
     var t = j.title.toLowerCase();
     return words.length && words.every(function (w) { return t.indexOf(w) > -1; });
@@ -573,7 +604,7 @@ function sourceMyJobMag_(what, where, resultsWanted) {
  * companyCache is a plain object reused across one findProspects run so we
  * don't re-probe the same company repeatedly.
  */
-function resolveToATS_(companyName, jobTitle, companyCache) {
+function resolveToATS_(companyName, jobTitle, companyCache, found, wants) {
   if (!companyName) return null;
   var slugs = companySlugCandidates_(companyName);
   var wantTitle = normaliseTitle_(jobTitle);
@@ -592,17 +623,19 @@ function resolveToATS_(companyName, jobTitle, companyCache) {
       jobs = probeAllATS_(slug);          // array of {title, url, ats} or []
       companyCache[cacheKey] = jobs;      // cache even empty results
     }
+    // Same title elsewhere is another job: only postings in the right place are considered
+    if (wants) jobs = jobs.filter(function (j) { return samePlacePosting_(j, found, wants); });
     if (!jobs.length) continue;
 
     // Exact-ish title match first, then loose contains match.
     var exact = jobs.find(function (j) { return normaliseTitle_(j.title) === wantTitle; });
-    if (exact) return { url: exact.url, ats: exact.ats };
+    if (exact) return { url: exact.url, ats: exact.ats, location: exact.location };
     // A loose match needs titles of two words or more: "engineer" fits any engineering job
     var loose = jobs.find(function (j) {
       var t = normaliseTitle_(j.title);
       return t.split(' ').length >= 2 && wantTitle.split(' ').length >= 2 && (t.indexOf(wantTitle) > -1 || wantTitle.indexOf(t) > -1);
     });
-    if (loose) return { url: loose.url, ats: loose.ats };
+    if (loose) return { url: loose.url, ats: loose.ats, location: loose.location };
   }
   return null;
 }
@@ -616,20 +649,24 @@ function probeAllATS_(slug) {
   var s = encodeURIComponent(slug);
   var probes = [
     ['https://api.greenhouse.io/v1/boards/' + s + '/jobs', function (d) {
-      return (d.jobs || []).map(function (j) { return { title: j.title || '', url: j.absolute_url || '', ats: 'Greenhouse' }; }); }],
+      return (d.jobs || []).map(function (j) { return { title: j.title || '', url: j.absolute_url || '', ats: 'Greenhouse', location: (j.location && j.location.name) || '' }; }); }],
     ['https://api.lever.co/v0/postings/' + s + '?mode=json', function (d) {
-      return (Array.isArray(d) ? d : []).map(function (j) { return { title: j.text || '', url: j.hostedUrl || j.applyUrl || '', ats: 'Lever' }; }); }],
+      return (Array.isArray(d) ? d : []).map(function (j) { return { title: j.text || '', url: j.hostedUrl || j.applyUrl || '', ats: 'Lever',
+        location: (j.categories && j.categories.location) || '', remote: j.workplaceType === 'remote' }; }); }],
     ['https://api.ashbyhq.com/posting-api/job-board/' + s, function (d) {
       return (d.jobs || []).filter(function (j) { return j.isListed !== false; })
-        .map(function (j) { return { title: j.title || '', url: j.jobUrl || j.applyUrl || '', ats: 'Ashby' }; }); }],
+        .map(function (j) { return { title: j.title || '', url: j.jobUrl || j.applyUrl || '', ats: 'Ashby', location: j.location || '', remote: !!j.isRemote }; }); }],
     ['https://apply.workable.com/api/v1/widget/accounts/' + s, function (d) {
-      return (d.jobs || []).map(function (j) { return { title: j.title || '', url: j.url || j.application_url || '', ats: 'Workable' }; }); }],
+      return (d.jobs || []).map(function (j) { return { title: j.title || '', url: j.url || j.application_url || '', ats: 'Workable',
+        location: [j.city, j.country].filter(Boolean).join(', '), remote: !!j.telecommuting }; }); }],
     ['https://api.smartrecruiters.com/v1/companies/' + s + '/postings?limit=100', function (d) {
-      return (d.content || []).map(function (j) { return { title: j.name || '', url: 'https://jobs.smartrecruiters.com/' + s + '/' + j.id, ats: 'SmartRecruiters' }; }); }]
+      return (d.content || []).map(function (j) { return { title: j.name || '', url: 'https://jobs.smartrecruiters.com/' + s + '/' + j.id, ats: 'SmartRecruiters',
+        location: j.location ? [j.location.city, j.location.region].filter(Boolean).join(', ') : '',
+        country: (j.location && j.location.country) || '', remote: !!(j.location && j.location.remote) }; }); }]
   ];
   // Recruitee boards live on the company's own subdomain, which must be a valid host name
   if (/^[a-z0-9-]+$/.test(slug)) probes.push(['https://' + slug + '.recruitee.com/api/offers/', function (d) {
-    return (d.offers || []).map(function (j) { return { title: j.title || '', url: j.careers_url || '', ats: 'Recruitee' }; }); }]);
+    return (d.offers || []).map(function (j) { return { title: j.title || '', url: j.careers_url || '', ats: 'Recruitee', location: j.location || '', remote: !!j.remote }; }); }]);
   var responses;
   try { responses = UrlFetchApp.fetchAll(probes.map(function (p) { return { url: p[0], muteHttpExceptions: true }; })); }
   catch (e) { return []; }
@@ -730,7 +767,8 @@ function sourceRemotive_(what, where, resultsWanted) {
     return (data.jobs || []).slice(0, resultsWanted).map(function (j) {
       return {
         source: 'Remotive', company: j.company_name || '',
-        title: j.title || '', url: j.url || ''
+        title: j.title || '', url: j.url || '',
+        remote: true, scope: j.candidate_required_location || ''
       };
     });
   } catch (e) { return []; }
@@ -778,6 +816,14 @@ function appendProspect_(candidateId, job) {
     Status: status.status,
     Notes: status.notes
   };
+  if (job.locationUnsure) {
+    row.Status = 'Found - Manual Review';
+    row.Notes = LOCATION_NOTE_ + 'the listing does not say clearly where this job is. Open it before queueing.';
+  }
+  if (job.location || job.scope) {
+    if (!nhsColumnsReady_) { ensureColumns_('Prospects', NHS_PROSPECT_COLUMNS_); nhsColumnsReady_ = true; }
+    row.JobLocation = job.location || ('Remote: ' + job.scope);
+  }
   if (job.nhs) {
     if (!nhsColumnsReady_) { ensureColumns_('Prospects', NHS_PROSPECT_COLUMNS_); nhsColumnsReady_ = true; }
     var d = String(job.nhs.closing || '').match(/^(\d{4})-(\d{2})-(\d{2})/);

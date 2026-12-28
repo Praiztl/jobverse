@@ -2527,6 +2527,8 @@ function dashSaveCandidateDetails(key, candidateId, fields) {
       patch[pair[1]] = patch[pair[0]];
     }
   });
+  // The search reads Location first: a change to the preferred places alone would otherwise change nothing
+  if (patch.PreferredLocations !== undefined && patch.Location === undefined) patch.Location = patch.PreferredLocations;
   var moved = patch.Location !== undefined || patch.PreferredLocations !== undefined;
   // A saved NHS search keeps its own places, which would go on searching the old ones
   if (moved && c.NHSSearch) {
@@ -2538,7 +2540,8 @@ function dashSaveCandidateDetails(key, candidateId, fields) {
   }
   updateRow_('Candidates', c._row, patch);
   logActivity_(dashActor_(), 'candidate_details_updated', 'candidate', candidateId, changes.join(', '));
-  return { saved: changes.length, moved: moved };
+  // Jobs already listed that are now in the wrong country come off the list straight away
+  return { saved: changes.length, moved: moved, cleared: moved ? dropOffLocationProspects_(candidateId) : 0 };
 }
 
 /* ------------------------------- a new CV ------------------------------- */

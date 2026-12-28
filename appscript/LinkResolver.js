@@ -171,10 +171,10 @@ function resolveManualReviewProspects_(limit, adzunaDays) {
   ensureProspectApplyColumn_();
   limit = Math.min(Number(limit) || 200, 400);
   var adzunaSince = Date.now() - (Number(adzunaDays) || 14) * 86400000;
-  var rows = readRows_('Prospects', ['ProspectID', 'FoundAt', 'Company', 'JobTitle', 'JobURL', 'ApplyURL', 'Status', 'Notes'])
+  var rows = readRows_('Prospects', ['ProspectID', 'CandidateID', 'FoundAt', 'Company', 'JobTitle', 'JobURL', 'ApplyURL', 'Status', 'Notes'])
     .filter(function (p) {
       if (p.Status !== 'Found - Manual Review' || p.ApplyURL || !/^https?:/i.test(p.JobURL)) return false;
-      if (/^Apply by email|could not find the employer\'s application page/.test(p.Notes)) return false; // already looked at
+      if (/^Apply by email|^Check the location|could not find the employer\'s application page/.test(p.Notes)) return false; // already looked at, or waiting for a person
       if (isAdzunaLink_(p.JobURL)) return toEpochMs_(p.FoundAt) >= adzunaSince;
       return true;
     });
@@ -188,7 +188,8 @@ function resolveManualReviewProspects_(limit, adzunaDays) {
   jobs.forEach(function (j) {
     if (Date.now() - started > 4.5 * 60 * 1000) { out.left++; return; }
     if (isAdzunaLink_(j.url)) {
-      var hit = resolveToATS_(j.company, j.title, companyCache);
+      var cand = findRow_('Candidates', 'CandidateID', j.row.CandidateID, ['CandidateID', 'Location', 'PreferredLocations']);
+      var hit = cand && resolveToATS_(j.company, j.title, companyCache, null, candidateWants_(cand));
       if (hit) j.applyUrl = hit.url;
     }
     var patch;
