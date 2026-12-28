@@ -31,6 +31,7 @@ function candidateWants_(cand) {
   var countries = {}, unknown = false, anywhere = false;
   raw.split(/[,;\/|\n]+/).map(function (s) { return s.trim(); }).filter(Boolean).forEach(function (p) {
     if (/^(remote|hybrid)$/i.test(p)) return;
+    if (GLOBAL_PLACE_.test(p)) { anywhere = true; return; }
     var c = countryOf_(p);
     // "Anywhere in the UK" still means the UK; plain "Anywhere" means anywhere
     if (!c && /^any$|anywhere|any ?where|any location|worldwide/i.test(p)) { anywhere = true; return; }

@@ -215,12 +215,15 @@ var COUNTRY_ONLY_ = /^(uk|united kingdom|great britain|britain|england|nigeria|c
  * preferred work locations. A country written after a town ("Leeds, UK") only says which Leeds,
  * so it isn't searched on its own - that would bring in the whole country.
  */
+// "Remote global", "Worldwide (remote)", "International": remote work from anywhere
+var GLOBAL_PLACE_ = /^\W*(remote\W+)?(global(ly)?|worldwide|international(ly)?)(\W+remote)?\W*$/i;
+
 function candidatePlaces_(cand) {
   var list = String(cand.Location || '').trim() || String(cand.PreferredLocations || '');
   var places = list.split(/[,;\/|\n]+/).map(function (s) {
     // "Anywhere in the UK" searches the UK; "Any" on its own names no place; "Nigerian" means Nigeria
     return s.trim().replace(/^(anywhere|any ?where|any location|any)\b(\s+(in|within)(\s+the)?)?\s*/i, '')
-      .replace(/^nigerian$/i, 'Nigeria').replace(/^british$/i, 'UK');
+      .replace(/^nigerian$/i, 'Nigeria').replace(/^british$/i, 'UK').replace(GLOBAL_PLACE_, 'Remote');
   }).filter(Boolean);
   return places.filter(function (p) {
     if (!COUNTRY_ONLY_.test(p)) return true;
